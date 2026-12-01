@@ -3080,6 +3080,8 @@ function editarTrabajador(t) {
     <label class="campo"><span>Dirección completa</span><input id="t-dir" class="txt" value="${v('direccion')}" placeholder="Urbanización, calle, casa, ciudad, estado"></label>
     <label class="campo"><span>Correo</span><input id="t-correo" class="txt" type="email" value="${v('correo')}"></label>
     <div class="campo"><span>Horario: horas que trabaja cada día (0 = libre)</span><div class="nt-horario">${['Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb', 'Dom'].map((dn, i) => `<label><small>${dn}</small><input class="txt num t-h" inputmode="decimal" value="${fmtCant(Number(hor[i] || 0))}"></label>`).join('')}</div></div>
+    <div class="campo"><span>Su pago se reparte entre negocios (% de cada uno; vacío = todo a su tienda)</span><div class="nt-horario">${(NOMD.tiendas?.length ? NOMD.tiendas : [...(S.tiendas || []), ...(S.tiendasSinCaja || [])]).map(td => `<label><small>${esc(td.nombre)}</small><input class="txt num t-rep" data-t="${td.id}" inputmode="decimal" value="${t?.reparto?.[td.id] ?? ''}" placeholder="%"></label>`).join('')}</div>
+      <small class="ayuda">Ej.: administrativos que trabajan para varias tiendas. Con esto, en Gastos y pagos la cuota semanal de nómina de cada tienda lleva su parte.</small></div>
     <label class="campo"><span>Nota</span><input id="t-nota" class="txt" value="${v('nota')}"></label>
     <label class="interruptor"><input type="checkbox" id="t-act" ${!t || t.activo ? 'checked' : ''}><span>Activo (entra en las nóminas)</span></label></div>
     <div class="modal-pie"><button type="button" class="btn btn-sec" id="t-x">Cancelar</button><span class="espacio"></span><button class="btn btn-primario">Guardar</button></div></form>`, 760);
@@ -3092,7 +3094,10 @@ function editarTrabajador(t) {
       tipo: g('#t-tipo'), paquete_mensual_usd: r2(leerNum(g('#t-paq'))), tarifa_extra_usd: r2(leerNum(g('#t-tar'))), bono_traslado_usd: r2(leerNum(g('#t-tras'))),
       bono_fijo_usd: r2(leerNum(g('#t-fijo'))), telefono: soloDigitos(g('#t-tel')), fecha_nacimiento: g('#t-nac') || null, estado_civil: g('#t-civil') || null,
       direccion: limpiar(g('#t-dir')) || null, correo: limpiar(g('#t-correo')) || null, horario: [...r.querySelectorAll('.t-h')].map(x => leerNum(x.value) || 0),
-      nota: limpiar(g('#t-nota')) || null, activo: r.querySelector('#t-act').checked };
+      nota: limpiar(g('#t-nota')) || null, activo: r.querySelector('#t-act').checked,
+      reparto: Object.fromEntries([...r.querySelectorAll('.t-rep')].map(x => [x.dataset.t, leerNum(x.value)]).filter(([, v]) => v > 0)) };
+    const sumRep = Object.values(p.reparto).reduce((a, x) => a + x, 0);
+    if (sumRep > 0 && Math.abs(sumRep - 100) > 0.5) return err(`El reparto entre negocios debe sumar 100 % (ahora suma ${fmtCant(sumRep)} %)`);
     if (p.nombres.length < 2) return err('Escribe el nombre'); if (p.cedula.length < 6) return err('Escribe la cédula');
     if (!DEMO) return guardando(r.querySelector('.btn-primario'), async () => { await rpc('pos_nom_trabajador_guardar', { p }); cerrarModal(); toast('Trabajador guardado'); nomRefrescar(); }, err);
     if (DX.nom.trabajadores.some(x => x.cedula === p.cedula && x.id !== p.id)) return err('Ya hay un trabajador con esa cédula');
@@ -6298,7 +6303,7 @@ function verCxp(c) {
       ${(c.pagos || []).length ? `<table class="tabla-simple num"><tbody>${c.pagos.map(filaPago).join('')}</tbody></table>`
         : '<p class="ayuda">Todavía no hay pagos. Regístralo aquí con «Registrar pago» (se manda solo al balance), o se marca solo si la contadora lo carga en el balance.</p>'}
       <p class="num">Falta: <b>${usd(saldoCxp(c))}</b></p>${c.nota ? `<p class="ayuda">Nota: ${esc(c.nota)}</p>` : ''}</div>
-    <div class="modal-pie">${c.estado === 'anulada' || c.estado === 'pagada' ? '<button type="button" class="btn btn-sec" data-acc="reabrir">Volver a por pagar</button>'
+    <div class="modal-pie">${!DEMO && S.perfil.rol === 'dueno' && (c.pagos || []).some(p => !p.pago_id) ? '<button type="button" class="btn btn-sec" data-acc="descruzar" title="Si el balance unió aquí un pago que no es de esto">🔗 Soltar pagos del balance</button>' : ''}${c.estado === 'anulada' || c.estado === 'pagada' ? '<button type="button" class="btn btn-sec" data-acc="reabrir">Volver a por pagar</button>'
       : '<button type="button" class="btn btn-sec" data-acc="anular">Anular</button><button type="button" class="btn btn-sec" data-acc="pagada">Marcar pagada a mano</button><button type="button" class="btn btn-sec" id="cxv-ed">Editar</button>'}
       <span class="espacio"></span>${c.estado === 'pendiente' || c.estado === 'abonada' ? '<button type="button" class="btn btn-primario" id="cxv-pagar">💵 Registrar pago</button>' : ''}<button type="button" class="btn btn-sec" id="cxv-x">Cerrar</button></div>`, 680);
   r.querySelector('#cxv-x').onclick = cerrarModal;
@@ -6308,6 +6313,7 @@ function verCxp(c) {
   r.querySelectorAll('[data-acc]').forEach(b => b.onclick = () => {
     const acc = b.dataset.acc;
     if (acc === 'anular' && !confirm('¿Anular esta cuenta? Ya no saldrá por pagar.')) return;
+    if (acc === 'descruzar' && !confirm('¿Soltar los pagos del balance que se unieron a esta cuenta? Vuelve a quedar por pagar y esos pagos ya no se unen solos aquí (ni a otra cuenta).')) return;
     if (!DEMO) return guardando(b, async () => { await rpc('pos_cxp_estado', { p_clave: A.clave, p_id: c.id, p_accion: acc }); cerrarModal(); toast('Listo'); refrescarAdmin(); });
     c.estado = acc === 'pagada' ? 'pagada' : acc === 'anular' ? 'anulada' : (c.pagado_usd > 0 ? 'abonada' : 'pendiente');
     guardarDemo(); cerrarModal(); toast('Listo'); pintarAdmProveedores(); });
@@ -6609,21 +6615,27 @@ async function pintarSolpe(c) {
   try { SOL.datos = DEMO ? solpeDemo() : await rpc('pos_solpe_lista'); } catch (e) { return c.innerHTML = `<p class="mensaje-error">${esc(e.message)}</p>`; }
   const D = SOL.datos, dueno = D.rol === 'dueno', hoy = hoyVE();
   D.solicitudes.forEach(s => s.monto_usd = Number(s.monto_usd));
-  const lista = D.solicitudes.filter(s => SOL.filtro === 'todas' || s.estado === SOL.filtro);
+  // 30/11/2026 (dueño): aprobadas por pagar aparte de las pagadas, agrupadas por DÍA de pago, y se pueden reprogramar o modificar
+  const pagadaS = s => s.estado === 'aprobada' && s.cxp_estado === 'pagada';
+  const lista = D.solicitudes.filter(s => SOL.filtro === 'todas' || (SOL.filtro === 'aprobada' ? s.estado === 'aprobada' && !pagadaS(s) : SOL.filtro === 'pagada' ? pagadaS(s)
+    : SOL.filtro === 'rechazada' ? ['rechazada', 'cancelada'].includes(s.estado) : s.estado === SOL.filtro))
+    .sort((a, b) => SOL.filtro === 'pagada' ? b.fecha_tope.localeCompare(a.fecha_tope) : a.fecha_tope.localeCompare(b.fecha_tope));
+  const porAprobarN = D.solicitudes.filter(s => s.estado === 'aprobada' && !pagadaS(s)).length;
   const pend = D.solicitudes.filter(s => s.estado === 'pendiente');
   const tiposOpt = sel => { const g = {}; D.tipos.forEach(t => (g[t.seccion] = g[t.seccion] || []).push(t));
     return ORDEN_SECC.filter(s => g[s]).map(s => `<optgroup label="${SECCIONES_BAL[s]}">${g[s].map(t => `<option value="${t.id}" ${t.id === sel ? 'selected' : ''}>${esc(t.nombre)}</option>`).join('')}</optgroup>`).join(''); };
   c.innerHTML = `<div class="adm-barra"><p>Para pagos <b>fuera de lo normal</b> (fuera de los gastos fijos y de la mercancía): se pide aquí con el monto y la fecha para pagar; ${dueno ? 'tú los apruebas y pasan solos al Plan de pagos.' : 'el dueño la aprueba y pasa al Plan de pagos.'}</p>
       <span class="espacio"></span><button class="btn btn-primario" id="sp-nueva">+ Nueva solicitud</button></div>
-    <nav class="sub-tabs" style="margin-bottom:10px">${[['pendiente', `Por aprobar (${pend.length})`], ['aprobada', 'Aprobadas'], ['rechazada', 'Rechazadas'], ['todas', 'Todas']]
+    <nav class="sub-tabs" style="margin-bottom:10px">${[['pendiente', `Por aprobar (${pend.length})`], ['aprobada', `Aprobadas por pagar (${porAprobarN})`], ['pagada', 'Pagadas'], ['rechazada', 'Rechazadas'], ['todas', 'Todas']]
       .map(([k, n]) => `<button class="sub-tab ${SOL.filtro === k ? 'activa' : ''}" data-sf="${k}">${n}</button>`).join('')}</nav>
-    <div class="pedidos">${lista.map(s => `<article class="pedido"><header><b>N° ${s.id}</b><span class="badge ${SOL_EST[s.estado][1]}">${SOL_EST[s.estado][0]}</span>
+    <div class="pedidos">${lista.map((s, k) => `${k === 0 || lista[k - 1].fecha_tope !== s.fecha_tope ? `<h4 style="margin:14px 0 4px;grid-column:1/-1">📅 ${esc(fechaLarga(s.fecha_tope))}${s.fecha_tope < hoy && !pagadaS(s) && ['pendiente', 'aprobada'].includes(s.estado) ? ' <span class="badge mal">Vencido</span>' : s.fecha_tope === hoy ? ' <span class="badge abierta">Hoy</span>' : ''} <small class="ayuda">· ${usd(lista.filter(x => x.fecha_tope === s.fecha_tope).reduce((a, x) => a + x.monto_usd, 0))}</small></h4>` : ''}<article class="pedido"><header><b>N° ${s.id}</b><span class="badge ${SOL_EST[s.estado][1]}">${SOL_EST[s.estado][0]}</span>
         ${s.estado === 'aprobada' && s.cxp_estado ? `<span class="badge ${s.cxp_estado === 'pagada' ? 'ok' : ''}">${s.cxp_estado === 'pagada' ? 'Pagada' : 'En el plan de pagos'}</span>` : ''}<span class="espacio"></span><b class="num">${usd(s.monto_usd)}</b></header>
       <p style="margin:6px 0"><b>${esc(s.descripcion)}</b>${s.beneficiario ? ` · a ${esc(s.beneficiario)}` : ''}</p>
       <p class="ayuda">${esc(s.tienda || '')} · pidió ${esc(s.solicitante_nombre || '')} (${esc(s.area)}) · pagar el <b class="${s.estado === 'pendiente' && s.fecha_tope <= sumarDias(hoy, 2) ? 'rojo' : ''}">${fechaCorta(s.fecha_tope)}</b>${s.tipo ? ` · ${esc(s.tipo)}` : ''}</p>
       ${s.nota_dueno ? `<p class="ayuda">Nota del dueño: ${esc(s.nota_dueno)}</p>` : ''}
       ${s.estado === 'pendiente' ? `<footer>${dueno ? `<select class="sel corto sp-tipo" data-s="${s.id}"><option value="">Tipo de gasto…</option>${tiposOpt(s.tipo_gasto_id)}</select>
-          <button class="btn btn-sec" data-rech="${s.id}">Rechazar</button><button class="btn btn-primario" data-apr="${s.id}">Aprobar</button>` : `<button class="link" data-can="${s.id}">Cancelar mi solicitud</button>`}</footer>` : ''}</article>`).join('')
+          <button class="btn btn-sec" data-rech="${s.id}">Rechazar</button>${dueno ? `<button class="btn btn-sec" data-spmod="${s.id}">✏️ Modificar</button>` : ''}<button class="btn btn-primario" data-apr="${s.id}">Aprobar</button>` : `<button class="link" data-can="${s.id}">Cancelar mi solicitud</button>`}</footer>`
+        : s.estado === 'aprobada' && dueno && !DEMO ? `<footer><button class="btn btn-sec" data-spmod="${s.id}">${pagadaS(s) ? '✏️ Corregir (el balance la cruzó mal)' : '📅 Reprogramar o modificar'}</button></footer>` : ''}</article>`).join('')
       || `<p class="vacio">${SOL.filtro === 'pendiente' ? 'No hay solicitudes por aprobar.' : 'No hay solicitudes aquí.'}</p>`}</div>`;
   const rec = () => pintarSolpe(c);
   c.querySelectorAll('[data-sf]').forEach(b => b.onclick = () => { SOL.filtro = b.dataset.sf; rec(); });
@@ -6660,6 +6672,23 @@ async function pintarSolpe(c) {
         else Object.assign(s, { estado: 'rechazada', nota_dueno: nota }); guardarDemo(); }
       else await rpc('pos_solpe_resolver', { p_id: id, p_accion: apr ? 'aprobar' : 'rechazar', p_tipo: tipo, p_nota: nota || null });
       toast(apr ? 'Aprobada: ya está en el plan de pagos' : 'Rechazada'); rec(); });
+  });
+  c.querySelectorAll('[data-spmod]').forEach(b => b.onclick = () => { const s = D.solicitudes.find(x => x.id === Number(b.dataset.spmod));
+    const r = abrirModal(`<form id="f-spm"><div class="modal-cab"><h3 class="titulo">Solicitud N° ${s.id}</h3><p>Cambia la fecha para pagar (si no se pudo pagar ese día) o corrige lo que haga falta. También cambia en el Plan de pagos.</p></div><div class="modal-cuerpo">
+      <div id="spm-error" class="mensaje-error oculto"></div>
+      <label class="campo"><span>¿Qué hay que pagar?</span><input id="spm-d" class="txt" value="${esc(s.descripcion)}"></label>
+      <div class="dos-campos"><label class="campo"><span>A quién</span><input id="spm-b" class="txt" value="${esc(s.beneficiario || '')}"></label>
+        <label class="campo"><span>Monto en dólares</span><input id="spm-m" class="txt num" inputmode="decimal" value="${fmt.format(s.monto_usd)}"></label></div>
+      <div class="dos-campos"><label class="campo"><span>Fecha para pagar</span><input id="spm-f" type="date" class="txt" value="${s.fecha_tope}"></label>
+        <label class="campo"><span>Tipo de gasto</span><select id="spm-t" class="sel"><option value="">(sin cambio)</option>${tiposOpt(s.tipo_gasto_id)}</select></label></div>
+      ${s.cxp_estado && s.cxp_estado !== 'pendiente' ? `<label class="interruptor"><input type="checkbox" id="spm-r"><span>El balance la marcó pagada/abonada con un pago que NO es de esto: soltar ese pago y dejarla por pagar</span></label>` : ''}</div>
+      <div class="modal-pie"><button type="button" class="btn btn-sec" id="spm-x">Cancelar</button><span class="espacio"></span><button class="btn btn-primario">Guardar</button></div></form>`, 620);
+    r.querySelector('#spm-x').onclick = cerrarModal;
+    r.querySelector('#f-spm').onsubmit = e => { e.preventDefault(); const err = m => { r.querySelector('#spm-error').textContent = m; r.querySelector('#spm-error').classList.remove('oculto'); };
+      const p = { descripcion: limpiar(r.querySelector('#spm-d').value), beneficiario: limpiar(r.querySelector('#spm-b').value), monto: r2(leerNum(r.querySelector('#spm-m').value)),
+        fecha: r.querySelector('#spm-f').value, tipo_gasto_id: r.querySelector('#spm-t').value || null, reabrir: !!r.querySelector('#spm-r')?.checked };
+      if (!(p.monto > 0)) return err('Escribe el monto'); if (!p.fecha) return err('Escribe la fecha');
+      guardando(r.querySelector('.btn-primario'), async () => { await rpc('pos_solpe_modificar', { p_id: s.id, p }); cerrarModal(); toast('Solicitud actualizada'); rec(); }, err); };
   });
   c.querySelectorAll('[data-can]').forEach(b => b.onclick = () => { if (!confirm('¿Cancelar esta solicitud?')) return;
     guardando(b, async () => { if (DEMO) { DX.solpe.find(x => x.id === Number(b.dataset.can)).estado = 'cancelada'; guardarDemo(); } else await rpc('pos_solpe_cancelar', { p_id: Number(b.dataset.can) }); rec(); }); });
