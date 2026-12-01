@@ -5584,9 +5584,9 @@ async function cargarPedidosReal() {
 const PDV = { vista: null, cant: {}, nec: {}, q: '', bajo: false, dias: null, nota: '' };
 const valorPedido = items => r2((items || []).reduce((a, x) => a + Number(x.cantidad) * (DX.insumos.find(i => i.id === Number(x.insumo_id))?.costo_usd || 0), 0));
 let PRESC = null;   // presupuesto de compras de la semana de la tienda
-async function cargarPresupuestoCompras() {
+async function cargarPresupuestoCompras(fecha = null) {
   const t = S.tienda.id;
-  if (!DEMO) { try { PRESC = await rpc('pos_compras_presupuesto', { p_tienda: t }); ['venta_anterior', 'presupuesto', 'usado', 'disponible'].forEach(k => PRESC[k] = num(PRESC[k])); } catch (e) { PRESC = null; } return; }
+  if (!DEMO) { try { PRESC = await rpc('pos_compras_presupuesto', { p_tienda: t, p_fecha: fecha }); ['venta_anterior', 'presupuesto', 'usado', 'disponible'].forEach(k => PRESC[k] = num(PRESC[k])); } catch (e) { PRESC = null; } return; }
   const hoy = hoyVE(); let lunes = hoy; while (nomDow(lunes) !== 1) lunes = sumarDias(lunes, -1);
   const desde = sumarDias(lunes, -7), hasta = sumarDias(lunes, -1);
   const venta = r2(DEMO_VENTAS.filter(v => v.tienda_id === t && v.estado !== 'anulada' && diaVE(v.fecha) >= desde && diaVE(v.fecha) <= hasta).reduce((a, v) => a + v.total_usd, 0));
@@ -5758,8 +5758,9 @@ function pintarHacerPedido(c, t, ic, optsIns) {
         <td class="der">${(() => { const x = presIns(i.id); return `<input class="txt num pd-c" data-i="${i.id}" data-f="${x.f}" inputmode="decimal" value="${PDV.cant[i.id] ? fmtCant(Math.round(PDV.cant[i.id] / x.f * 100) / 100) : ''}" placeholder="${esc(x.f > 1 ? x.p : i.unidad)}" title="${esc(x.p ? 'Se compra por: ' + x.p : '')}" style="max-width:110px">${x.f > 1 ? `<div class="ayuda" style="font-size:11px">${esc(x.p)}</div>` : ''}`; })()}</td></tr>`; }).join('')
       || `<tr><td colspan="${cubre ? 7 : 5}" class="vacio">No hay insumos con ese filtro.</td></tr>`}</tbody></table>
     <section class="graf"><div class="campo"><span>¿En cuántos días tiene que llegar? *</span><div class="pd-dias">${[2, 4, 5, 7, 15].map(d => `<button type="button" class="sub-tab ${PDV.dias === d ? 'activa' : ''}" data-d="${d}">${d} días</button>`).join('')}
-        <input id="pd-otro" class="txt num" inputmode="numeric" placeholder="Otro" style="width:80px" value="${PDV.dias && ![2, 4, 5, 7, 15].includes(PDV.dias) ? PDV.dias : ''}"></div>
-        <p class="ayuda">${PDV.dias ? `Tiene que llegar a más tardar el ${fechaLarga(sumarDias(hoy, PDV.dias))}.` : ''}</p></div>
+        <input id="pd-otro" class="txt num" inputmode="numeric" placeholder="Otro" style="width:80px" value="${PDV.dias && ![2, 4, 5, 7, 15].includes(PDV.dias) ? PDV.dias : ''}">
+        <label class="ayuda" style="margin-left:8px">o la fecha: <input id="pd-fecha" type="date" class="txt corto" min="${hoy}" max="${sumarDias(hoy, 60)}" value="${PDV.dias ? sumarDias(hoy, PDV.dias) : ''}"></label></div>
+        <p class="ayuda">${PDV.dias ? `Tiene que llegar a más tardar el ${fechaLarga(sumarDias(hoy, PDV.dias))}.` : ''} Se puede adelantar el pedido de la semana que viene: escoge la fecha en que debe llegar y cuenta en el presupuesto de ESA semana.</p></div>
       <label class="campo"><span>Nota (opcional)</span><input id="pd-nota" class="txt" value="${esc(PDV.nota)}" placeholder="Ej. que el sirope sea de la marca de siempre"></label>
       <div id="pd-error" class="mensaje-error oculto"></div>
       <button class="btn btn-primario" id="pd-enviar">Enviar pedido (<span id="pd-n">${n()}</span> productos)</button></section>`;
@@ -5796,8 +5797,11 @@ function pintarHacerPedido(c, t, ic, optsIns) {
     else { delete PDV.nec[id]; delete PDV.cant[id]; pc.value = ''; }
     c.querySelector('#pd-n').textContent = n(); pintarPresu(); });
   c.querySelectorAll('.pd-c').forEach(x => x.oninput = () => { const v = leerNum(x.value), f = Number(x.dataset.f) || 1; if (v > 0) PDV.cant[x.dataset.i] = Math.round(v * f * 1000) / 1000; else delete PDV.cant[x.dataset.i]; c.querySelector('#pd-n').textContent = n(); pintarPresu(); });
-  c.querySelectorAll('[data-d]').forEach(b => b.onclick = () => { PDV.dias = Number(b.dataset.d); pintarHacerPedido(c, t, ic, optsIns); });
-  c.querySelector('#pd-otro').onchange = e => { const v = parseInt(soloDigitos(e.target.value), 10); PDV.dias = v > 0 ? v : null; pintarHacerPedido(c, t, ic, optsIns); };
+  const conDias = d => { PDV.dias = d; cargarPresupuestoCompras(d ? sumarDias(hoy, d) : null).then(() => pintarHacerPedido(c, t, ic, optsIns)); };
+  c.querySelectorAll('[data-d]').forEach(b => b.onclick = () => conDias(Number(b.dataset.d)));
+  c.querySelector('#pd-otro').onchange = e => { const v = parseInt(soloDigitos(e.target.value), 10); conDias(v > 0 ? v : null); };
+  c.querySelector('#pd-fecha').onchange = e => { const f = e.target.value; if (!f) return conDias(null);
+    const d = Math.round((new Date(f + 'T12:00:00') - new Date(hoy + 'T12:00:00')) / 864e5); conDias(d > 0 ? d : null); };
   c.querySelector('#pd-nota').oninput = e => PDV.nota = e.target.value;
   c.querySelector('#pd-enviar').onclick = () => {
     const err = m => { c.querySelector('#pd-error').textContent = m; c.querySelector('#pd-error').classList.remove('oculto'); };
@@ -7143,8 +7147,10 @@ function pintarAdmReportes() {
     filas = DX.salidas.filter(s => s.tienda_id === t && enRango(s.fecha)).map(s => [fechaHora(s.fecha), s.moneda === 'USD' ? 'Efectivo $' : 'Efectivo Bs.', r2(s.monto), s.motivo + (s.detalle ? ': ' + s.detalle : ''), s.autorizo, s.cajero]).reverse();
   } else if (REP.tipo === 'entradas') {
     cab = ['Fecha', 'Insumo', 'Cantidad', 'Costo total $', 'Costo por unidad $', 'De dónde / nota', 'Usuario'];
-    filas = DX.movs.filter(m => m.tienda_id === t && m.tipo === 'entrada' && enRango(m.fecha)).map(m => { const i = DX.insumos.find(z => z.id === m.insumo_id);
-      return [fechaHora(m.fecha), i?.nombre || '', fmtCant(m.cantidad) + ' ' + (i?.unidad || ''), r2(m.costo_total || 0), m.costo_unit ?? 0, m.nota, m.usuario]; }).reverse();
+    const ms = DX.movs.filter(m => m.tienda_id === t && m.tipo === 'entrada' && enRango(m.fecha)).reverse();
+    REP.entIds = ms.map(m => m.id);
+    filas = ms.map(m => { const i = DX.insumos.find(z => z.id === m.insumo_id);
+      return [fechaHora(m.fecha), i?.nombre || '', fmtCant(m.cantidad) + ' ' + (i?.unidad || ''), r2(m.costo_total || 0), m.costo_unit ?? 0, m.nota, m.usuario]; });
     tot = ['Total', '', '', r2(filas.reduce((a, f) => a + f.at(3), 0)), '', '', ''];
   } else {
     cab = ['Fecha', 'Tipo', 'Insumo', 'Cantidad', 'Valor $', 'Nota', 'Usuario'];
@@ -7164,6 +7170,18 @@ function pintarAdmReportes() {
       ${tot && filas.length ? `<tr class="total">${tot.map((x, i) => `<td class="${typeof x === 'number' ? 'der' : ''}">${celda(x, i)}</td>`).join('')}</tr>` : ''}</tbody></table>`;
   $('rp-tipo').onchange = e => { REP.tipo = e.target.value; pintarAdmReportes(); };
   if ($('rp-prod')) $('rp-prod').onchange = e => { REP.prod = e.target.value; pintarAdmReportes(); };
+  // 30/11/2026 (dueño): anular una entrada mal cargada (saca del inventario lo que entró)
+  if (REP.tipo === 'entradas' && !DEMO && ['dueno', 'gerente'].includes(S.perfil.rol)) {
+    cont.querySelectorAll('tbody tr:not(.total)').forEach((tr, k) => { const id = REP.entIds?.[k], txt = filas[k]?.at(5) || ''; if (!id) return;
+      const td = document.createElement('td'); tr.appendChild(td);
+      if (String(txt).startsWith('ANULADA')) { td.innerHTML = '<span class="badge mal">Anulada</span>'; return; }
+      td.innerHTML = '<button class="link rojo">Anular</button>';
+      td.querySelector('button').onclick = async () => {
+        const motivo = prompt(`Anular esta entrada (${filas[k].at(1)}, ${filas[k].at(2)}). Se saca del inventario.\nSi vino con FACTURA, mejor anula la factura completa en Gastos y pagos → Facturas (también borra sus pagos).\n\n¿Por qué se anula?`);
+        if (!motivo || motivo.trim().length < 3) return;
+        try { await rpc('pos_entrada_anular', { p_mov: id, p_motivo: motivo.trim() }); toast('Entrada anulada'); refrescarAdmin(); } catch (e) { toast(e.message, true); } };
+    });
+  }
   $('rp-desde').onchange = e => { REP.desde = e.target.value || REP.desde; pintarAdmin(); };
   $('rp-hasta').onchange = e => { REP.hasta = e.target.value || REP.hasta; pintarAdmin(); };
   $('rp-copiar').onclick = () => copiarTexto(tsv(cab, [...filas, ...(tot && filas.length ? [tot] : [])].map(f => f.map((x, i) => typeof x === 'number' && esMonto(i) ? numXls(x) : /^\d{4}-\d{2}-\d{2}$/.test(String(x)) ? String(x).split('-').reverse().join('/') : x))));
