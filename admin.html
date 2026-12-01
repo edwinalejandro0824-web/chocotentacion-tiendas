@@ -6577,7 +6577,7 @@ function pintarAdmProveedores() {
       <div class="kpi"><span>Salidas de caja</span><b class="num">${usd(R.salUsd)}</b><i>${R.sal.length} salidas</i></div>
       <div class="kpi"><span>Utilidad ${R.completo ? 'del mes' : 'hasta hoy'}</span><b class="num ${R.util < 0 ? 'rojo' : 'verde'}">${usd(R.util)}</b><i>${R.completo ? 'mes completo' : `con la parte de los gastos que va del mes (${usd(R.gastosHasta)})`}</i></div>
       <div class="kpi"><span>Vencido sin pagar</span><b class="num ${vencido > 0 ? 'rojo' : ''}">${usd(vencido)}</b><i>facturas, presupuesto y otros</i></div></div>
-    <nav class="sub-tabs prov-vistas">${[['presupuesto', '📋 Presupuesto del mes'], ['plan', '📅 Plan de pagos'], ['facturas', '🧾 Facturas de proveedores'], ['gastos', `Otros por pagar${abiertasCxp.length ? ` (${abiertasCxp.length})` : ''}`], ...(S.perfil.rol === 'dueno' && !DEMO ? [['banco', '🏦 Banco y disponible']] : [])]
+    <nav class="sub-tabs prov-vistas">${[['presupuesto', '📋 Presupuesto del mes'], ['plan', '📅 Plan de pagos'], ['facturas', '🧾 Facturas de proveedores'], ['gastos', `Otros por pagar${abiertasCxp.length ? ` (${abiertasCxp.length})` : ''}`], ...((S.perfil.rol === 'dueno' || puede('banco')) && !DEMO ? [['banco', '🏦 Banco y disponible']] : [])]
       .map(([k, n]) => `<button class="sub-tab ${PROV.vista === k ? 'activa' : ''}" data-pv="${k}">${n}</button>`).join('')}</nav><div id="prov-cont"></div>`;
   $('gp-mes').onchange = e => { GAS.mes = e.target.value || mesVE(); DEMO ? pintarAdmProveedores() : refrescarAdmin(); };
   raiz.querySelectorAll('[data-pv]').forEach(b => b.onclick = () => { PROV.vista = b.dataset.pv; DEMO ? pintarAdmProveedores() : refrescarAdmin(); });
@@ -6857,7 +6857,7 @@ const PERMISOS = [
   ['Caja', [['anular', 'Anular ventas']]],
   ['Administrar', [['sin_clave', 'Entra a Administrar con su propio usuario (sin pedirle la clave de administrador)'], ['panel', 'Panel (ventas y números de la tienda)'], ['productos', 'Productos: cambiar nombres, tamaños y precios, y quitarlos del menú'],
     ['opciones', 'Toppings y sabores'], ['portienda', 'Qué vende cada tienda (productos y materia prima)'], ['cierres', 'Cierres de caja'],
-    ['gastos', 'Gastos y pagos (presupuesto, plan de pagos, facturas y proveedores)'], ['clientes', 'Clientes'], ['reportes', 'Reportes'], ['ventas_abiertas', 'Ver en el Reporte general las ventas de una caja que sigue ABIERTA (si no, salen al cerrarla)'],
+    ['gastos', 'Gastos y pagos (presupuesto, plan de pagos, facturas y proveedores)'], ['clientes', 'Clientes'], ['reportes', 'Reportes'], ['banco', '🏦 Banco y disponible (ver las cuentas y crearlas)'], ['ventas_abiertas', 'Ver en el Reporte general las ventas de una caja que sigue ABIERTA (si no, salen al cerrarla)'],
     ['evaluacion', 'Evaluar al equipo de su tienda'], ['cajas', 'Registrar o quitar la computadora de la caja']]],
   ['Compras', [['inv_pedidos', 'Hacer pedidos de materia prima'], ['compras_aprobar', 'Aprobar pedidos y ver el consolidado de todas las tiendas'], ['solpe', 'Hacer solicitudes de pago']]],
   ['Inventario', [['inventario', 'Ver existencias y movimientos'], ['inv_recibir', 'Recibir mercancía'], ['inv_mermas', 'Registrar mermas'], ['inv_conteo', 'Conteo físico (ajuste de inventario)'],
@@ -6870,12 +6870,12 @@ const PERM_KEYS = PERMISOS.flatMap(g => g[1]).map(([k]) => k);
 const ROLES_EQUIPO = ['encargada', 'cajera', 'gerente', 'produccion', 'nomina', 'mercadeo', 'contadora', 'fabrica'];
 // Lo que trae cada rol "de fábrica" (igual que pos_permisos_base en el servidor)
 function permBase(rol) {
-  const si = { encargada: k => !['compras_aprobar', 'ventas_abiertas', 'nomina', 'bonos', 'postulaciones'].includes(k), gerente: k => !['nomina', 'bonos'].includes(k),
+  const si = { encargada: k => !['compras_aprobar', 'ventas_abiertas', 'banco', 'nomina', 'bonos', 'postulaciones'].includes(k), gerente: k => !['nomina', 'bonos'].includes(k),
     cajera: k => ['anular', 'productos', 'opciones', 'prod_crear', 'prod_opciones', 'categorias', 'grupos', 'recetas', 'inventario', 'inv_recibir', 'inv_mermas', 'inv_conteo', 'inv_pedidos', 'inv_produccion', 'inv_editar'].includes(k),
     produccion: k => ['sin_clave', 'recetas', 'inventario', 'inv_recibir', 'inv_mermas', 'inv_conteo', 'inv_pedidos', 'inv_produccion', 'inv_editar'].includes(k),
     nomina: k => ['nomina', 'bonos', 'postulaciones', 'solpe'].includes(k), mercadeo: k => k === 'solpe',
-    contadora: k => ['sin_clave', 'panel', 'cierres', 'gastos', 'reportes', 'solpe'].includes(k),
-    fabrica: k => ['sin_clave', 'panel', 'gastos', 'reportes', 'solpe', 'inv_pedidos', 'compras_aprobar', 'inventario', 'inv_recibir', 'inv_mermas', 'inv_conteo', 'inv_produccion', 'inv_editar', 'recetas'].includes(k) }[rol];
+    contadora: k => ['banco', 'sin_clave', 'panel', 'cierres', 'gastos', 'reportes', 'solpe'].includes(k),
+    fabrica: k => ['banco', 'sin_clave', 'panel', 'gastos', 'reportes', 'solpe', 'inv_pedidos', 'compras_aprobar', 'inventario', 'inv_recibir', 'inv_mermas', 'inv_conteo', 'inv_produccion', 'inv_editar', 'recetas'].includes(k) }[rol];
   return si ? Object.fromEntries(PERM_KEYS.map(k => [k, si(k)])) : null;
 }
 let ROL_PERM = {};   // lo que el dueño marcó para cada rol (real: pos_roles_permisos; demo: DX.rolPermisos)
