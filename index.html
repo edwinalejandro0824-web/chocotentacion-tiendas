@@ -4216,7 +4216,7 @@ function sembrarHistoriaReal() {
 function usuarioDemo() { return DX.usuarios.find(u => u.id === DX.usuarioActual && u.activo) || DX.usuarios.find(u => u.rol === 'dueno'); }
 function perfilDemo() { const u = usuarioDemo(); return { nombre: u.nombre + ' ' + u.apellido, rol: u.rol }; }
 function tiendasDemo() { const u = usuarioDemo(); return DEMO_DATA.tiendas.filter(t => u.rol === 'dueno' || u.tiendas.includes(t.id)); }
-const ROLES = { dueno: 'Dueño', socio_tienda: 'Socio de tienda', socio_fabrica: 'Socio de fábrica', encargada: 'Líder', cajera: 'Cajero', gerente: 'Gerente', produccion: 'Producción', nomina: 'Gestión gente', mercadeo: 'Mercadeo', contadora: 'Contadora' };
+const ROLES = { dueno: 'Dueño', socio_tienda: 'Socio de tienda', socio_fabrica: 'Socio de fábrica', encargada: 'Líder', cajera: 'Cajero', gerente: 'Gerente', produccion: 'Producción', nomina: 'Gestión gente', mercadeo: 'Mercadeo', contadora: 'Contadora', fabrica: 'Fábrica' };
 function pintarPildoraDemo() {
   if (!DEMO) return;
   let p = $('pildora-demo');
@@ -4952,7 +4952,7 @@ function pintarAdmInventario() {
       $('rc-rif-ver').value = p?.rif || (o === 'central' ? 'No aplica' : '');
       $('rc-nuevo').classList.toggle('oculto', o !== 'nuevo');
       $('rc-fac').classList.toggle('oculto', o === 'central');
-      if (p?.condicion) { $('rc-pago').value = p.condicion;
+      if (p?.condicion) { $('rc-pago').value = p.condicion === 'prepagado' ? 'contado' : p.condicion;
         if (p.condicion === 'credito' && p.dias_credito) { if (![...$('rc-dias').options].some(x => Number(x.value) === p.dias_credito)) $('rc-dias').add(new Option(p.dias_credito + ' días', p.dias_credito));
           $('rc-dias').value = String(p.dias_credito); }
         setTimeout(() => $('rc-pago').onchange && $('rc-pago').onchange()); }
@@ -4973,6 +4973,9 @@ function pintarAdmInventario() {
     };
     if ($('rc-sin-ped')) $('rc-sin-ped').onclick = () => { INV.pedido = null; pintarAdmInventario(); };
     const TASA_IVA = (S.tienda.iva_porcentaje ?? 16) / 100;
+    const usd4 = n => '$' + new Intl.NumberFormat('es-VE', { maximumFractionDigits: 4 }).format(n);
+    const costoAnterior = id => { const e = (DX.movs || []).filter(m => m.insumo_id === id && m.tipo === 'entrada' && Number(m.costo_unit) > 0).sort((a, b) => a.fecha < b.fecha ? 1 : -1)[0];
+      return e ? Number(e.costo_unit) : Number(DX.insumos.find(x => x.id === id)?.costo_usd || 0); };
     const recalcular = () => {
       let tot = 0, dir = 0, des = 0, grav = 0, exe = 0;
       ic.querySelectorAll('.fila-rec').forEach(d => {
@@ -4980,6 +4983,10 @@ function pintarAdmInventario() {
         d.querySelector('.mv-cant').placeholder = 'En ' + unidad(id);
         if (m > 0) { tot += m; if (claseCosto(DX.insumos.find(x => x.id === id)) === 'desechable') des += m; else dir += m;
           if (d.querySelector('.mv-ex').checked) exe += m; else grav += m; }
+        // 30/11/2026 (dueño): alerta si se está comprando MÁS CARO que la compra anterior de ese insumo
+        let al = d.querySelector('.mv-alerta'); if (!al) { al = document.createElement('div'); al.className = 'mv-alerta ayuda'; d.appendChild(al); }
+        const c = leerNum(d.querySelector('.mv-cant').value), ant = costoAnterior(id), cu = c > 0 && m > 0 ? m / c : 0;
+        al.innerHTML = ant > 0 && cu > ant * 1.02 ? `<span class="rojo">⚠ Más caro que la compra anterior: antes ${usd4(ant)} por ${esc(unidad(id))}, ahora ${usd4(cu)} (+${Math.round((cu / ant - 1) * 100)} %). Revisa el precio.</span>` : '';
       });
       const iva = r2(grav * TASA_IVA);
       $('rc-iva').innerHTML = tot > 0 ? `Base gravable ${usd(grav)} · IVA ${Math.round(TASA_IVA * 100)} % ${usd(iva)} · Exento ${usd(exe)}` : '';
@@ -5850,7 +5857,19 @@ function descargarExcel(archivo, hojas) {
   const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = archivo; document.body.appendChild(a); a.click();
   setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 2000); toast('Excel descargado: ' + archivo);
 }
+// 30/11/2026 (dueño): existencias de La Fábrica (Chocomundo guarda stock comprado de más) para no pedir ni comprar lo que ya hay allá
+let STOCK_FAB = null;
+async function cargarStockFabrica() {
+  if (DEMO || STOCK_FAB) return STOCK_FAB;
+  const fab = (S.tiendasSinCaja || []).find(x => /f[aá]brica/i.test(x.nombre));
+  if (!fab) { STOCK_FAB = { nombre: null, m: new Map() }; return STOCK_FAB; }
+  try { const d = await rpc('pos_inv_datos', { p_clave: A.clave, p_tienda: fab.id, p_movs: 0 });
+    STOCK_FAB = { nombre: fab.nombre, m: new Map(d.insumos.filter(i => num(i.cantidad) > 0).map(i => [i.id, num(i.cantidad)])) };
+  } catch (e) { STOCK_FAB = { nombre: null, m: new Map() }; }
+  return STOCK_FAB;
+}
 function pintarConsolidado(c, ic, t, optsIns) {
+  if (!DEMO && !STOCK_FAB) { cargarStockFabrica().then(() => pintarConsolidado(c, ic, t, optsIns)); }
   const incluye = PDV.conCamino ? ['pendiente', 'aprobado', 'en_camino'] : ['pendiente', 'aprobado'];
   const cTipo = PDV.ctipo || 'mp', nSum = (DX.pedidos || []).filter(p => incluye.includes(p.estado) && tipoPedido(p) === 'suministro').length;
   const peds = (DX.pedidos || []).filter(p => incluye.includes(p.estado) && tipoPedido(p) === cTipo);
@@ -5865,17 +5884,26 @@ function pintarConsolidado(c, ic, t, optsIns) {
   const sep = x => tiendas.filter(([id]) => x.por[id]).map(([id, n]) => `${n} ${pk(x, x.por[id])}`).join(' · ');
   // Datos para facturar de cada tienda (razón social + RIF), pedido del dueño 24/11/2026: el proveedor factura a cada tienda por separado
   const facTxt = tid => { const e = entTienda(tid); return e.rif ? `${e.nombre} · RIF ${e.rif}` : e.nombre; };
-  const tabla = g => `<table class="tabla-simple num"><thead><tr><th>Insumo</th><th class="der">Total</th>${tiendas.map(([id, n]) => `<th class="der">${esc(n)}<br><small style="font-weight:400">${esc(entTienda(id).nombre)}${entTienda(id).rif ? '<br>RIF ' + esc(entTienda(id).rif) : ''}</small></th>`).join('')}</tr></thead><tbody>
-    ${[...g.values()].sort((a, b) => a.nombre.localeCompare(b.nombre)).map(x => `<tr><td>${esc(x.nombre)}</td><td class="der"><b>${esc(enPres(x.id, x.total))}</b></td>
-      ${tiendas.map(([id]) => `<td class="der">${x.por[id] ? pk(x, x.por[id]) : '—'}</td>`).join('')}</tr>`).join('')}</tbody></table>`;
-  const ids = [...grupos.keys()], credito = ids.filter(id => id && provDe(id)?.condicion !== 'contado'), contado = ids.filter(id => id && provDe(id)?.condicion === 'contado');
+  const fabN = STOCK_FAB?.nombre, enFab = id => STOCK_FAB?.m.get(id) || 0;
+  const tabla = g => `<table class="tabla-simple num"><thead><tr><th>Insumo</th><th class="der">Total</th>${fabN ? `<th class="der">🏭 Hay en ${esc(fabN)}</th>` : ''}${tiendas.map(([id, n]) => `<th class="der">${esc(n)}<br><small style="font-weight:400">${esc(entTienda(id).nombre)}${entTienda(id).rif ? '<br>RIF ' + esc(entTienda(id).rif) : ''}</small></th>`).join('')}</tr></thead><tbody>
+    ${[...g.values()].sort((a, b) => a.nombre.localeCompare(b.nombre)).map(x => `<tr><td>${esc(x.nombre)}</td><td class="der"><b>${esc(enPres(x.id, x.total))}</b></td>${fabN ? `<td class="der ${enFab(x.id) > 0 ? 'verde' : ''}">${enFab(x.id) > 0 ? esc(enPres(x.id, enFab(x.id))) + (enFab(x.id) >= x.total ? ' ✔ alcanza' : '') : '—'}</td>` : ''}
+      ${tiendas.map(([id]) => `<td class="der">${x.por[id] ? pk(x, x.por[id]) : '—'}</td>`).join('')}</tr>`).join('')}</tbody></table>
+    ${tiendas.map(([id, n]) => { const ns = notasPara(id, [...g.values()].filter(x => x.por[id])); return ns.length ? `<p class="ayuda">📝 <b>Observación de ${esc(n)}:</b> ${esc(ns.join(' / '))}</p>` : ''; }).join('')}`;
+  const ids = [...grupos.keys()], credito = ids.filter(id => id && !['contado', 'prepagado'].includes(provDe(id)?.condicion)), contado = ids.filter(id => id && provDe(id)?.condicion === 'contado'),
+    prepago = ids.filter(id => id && provDe(id)?.condicion === 'prepagado');
   // Mensajes POR TIENDA (24/11/2026, pedido del dueño): un bloque por tienda con lo suyo, y al final el total
   // Un bloque por tienda = un despacho y una factura aparte (dirección y RIF de esa tienda)
+  // 30/11/2026 (dueño): la nota que escribe la tienda (ej. "130 de mantecado y 130 de chocolate") sale como observación en el pedido
+  // del proveedor que lleva esos productos: si la nota nombra algún producto del bloque, o si el bloque lleva la mezcla de helado
+  const sinAc = t => String(t || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  const notasPara = (tid, xs) => peds.filter(p => p.tienda_id === tid && p.nota).map(p => p.nota).filter((nota, i, arr) => arr.indexOf(nota) === i).filter(nota => {
+    const w = sinAc(nota); return xs.some(x => x.id === 46 || /mezcla|helado/.test(sinAc(x.nombre)) && /mezcla|mezla|mantecado|vainilla|chocolate|helado/.test(w)
+      || sinAc(x.nombre).split(/\W+/).some(p => p.length >= 5 && w.includes(p))); });
   const porTiendaTxt = (g, conDatos) => { const ts = tiendas.filter(([tid]) => [...g.values()].some(x => x.por[tid]));
-    return ts.map(([tid, n], k) => { const xs = [...g.values()].filter(x => x.por[tid]).sort((a, b) => a.nombre.localeCompare(b.nombre)), e = entTienda(tid);
+    return ts.map(([tid, n], k) => { const xs = [...g.values()].filter(x => x.por[tid]).sort((a, b) => a.nombre.localeCompare(b.nombre)), e = entTienda(tid), ns = notasPara(tid, xs);
       return `\n━━━━━━━━━━━━━━━\n📦 *DESPACHO ${k + 1} de ${ts.length}: ${n.toUpperCase()}*\n` +
         (conDatos ? `Facturar a: *${e.nombre}*${e.rif ? '\nRIF: *' + e.rif + '*' : ''}${e.direccion ? '\nEntregar en: ' + e.direccion : ''}\n` : '') +
-        xs.map(x => `• ${x.nombre}: ${enPres(x.id, x.por[tid])}`).join('\n'); }).join('\n'); };
+        xs.map(x => `• ${x.nombre}: ${enPres(x.id, x.por[tid])}`).join('\n') + (ns.length ? `\n📝 *Observación:* ${ns.join(' / ')}` : ''); }).join('\n'); };
   const totalTxt = g => { const xs = [...g.values()]; return tiendas.filter(([tid]) => xs.some(x => x.por[tid])).length > 1
     ? `\n━━━━━━━━━━━━━━━\n_Total de todo (solo como referencia; se despacha y se factura por separado):_\n` + xs.sort((a, b) => a.nombre.localeCompare(b.nombre)).map(x => `• ${x.nombre}: ${enPres(x.id, x.total)}`).join('\n') : ''; };
   const msgProv = id => { const p = provDe(id), g = grupos.get(id), nt = tiendas.filter(([tid]) => [...g.values()].some(x => x.por[tid])).length;
@@ -5892,11 +5920,14 @@ function pintarConsolidado(c, ic, t, optsIns) {
     ${peds.length ? '' : '<p class="vacio">No hay pedidos por comprar.</p>'}
     ${tiendas.length ? `<section class="graf"><h4>🧾 Datos para facturar (cada tienda se factura y se despacha por separado)</h4><table class="tabla-simple"><thead><tr><th>Tienda</th><th>Razón social</th><th>RIF</th><th>Dirección de entrega</th></tr></thead><tbody>
       ${tiendas.map(([id, n]) => { const e = entTienda(id); return `<tr><td><b>${esc(n)}</b></td><td>${esc(e.nombre)}</td><td><b>${esc(e.rif || '—')}</b></td><td>${esc(e.direccion || '')}</td></tr>`; }).join('')}</tbody></table></section>` : ''}
+    ${prepago.length ? `<h4>💰 Prepagado: hay que PAGARLE ANTES para que despache</h4><p class="ayuda">El pago se registra al recibir la mercancía (queda como pagada, de contado). <b>No hagan solicitud de pago ni otro gasto aparte</b> para estos pedidos, porque saldría doble.</p>${prepago.map(id => { const p = provDe(id), g = grupos.get(id), monto = r2([...g.values()].reduce((a, x) => a + x.total / presIns(x.id).f * precioPres(x.id), 0));
+      return `<section class="graf"><div class="adm-barra"><h4 style="margin:0">${esc(p.nombre)}</h4>${condProv(p)}<span class="ayuda">${esc(p.telefono || 'sin teléfono')}</span><b class="num">A pagar aprox.: ${usd(monto)}</b><span class="espacio"></span>
+        <button class="btn btn-sec" data-cp="${id}">Copiar mensaje</button>${telWa(p.telefono) ? `<a class="btn btn-primario" target="_blank" href="https://wa.me/${telWa(p.telefono)}?text=${encodeURIComponent(msgProv(id))}">WhatsApp al proveedor</a>` : ''}</div>${tabla(g)}</section>`; }).join('')}` : ''}
     ${credito.length ? `<h4>💳 A crédito: se le pide al proveedor</h4>${credito.map(id => { const p = provDe(id);
       return `<section class="graf"><div class="adm-barra"><h4 style="margin:0">${esc(p.nombre)}</h4>${condProv(p)}<span class="ayuda">${esc(p.telefono || 'sin teléfono')}</span><span class="espacio"></span>
         <button class="btn btn-sec" data-cp="${id}">Copiar mensaje</button>${telWa(p.telefono) ? `<a class="btn btn-primario" target="_blank" href="https://wa.me/${telWa(p.telefono)}?text=${encodeURIComponent(msgProv(id))}">WhatsApp al proveedor</a>` : ''}</div>${tabla(grupos.get(id))}</section>`; }).join('')}` : ''}
     ${contado.length ? `<h4>💵 De contado: lista para el autorizado</h4><section class="graf"><div class="adm-barra"><span class="espacio"></span><button class="btn btn-sec" id="cs-moto-imp">Imprimir</button><button class="btn btn-primario" id="cs-moto">Copiar lista para WhatsApp</button></div>
-      <div class="adm-barra"><b>🧾 Guía de despacho para cada tienda:</b>${tiendas.map(([id, n]) => contado.some(pid => [...grupos.get(pid).values()].some(x => x.por[id])) ? `<button class="btn btn-sec" data-guia="${id}">${esc(n)}</button>` : '').join('')}<span class="espacio"></span><button class="link" id="cs-guias">Guías anteriores</button></div>
+      <div class="adm-barra" style="flex-wrap:wrap"><b>🧾 Nota de despacho (a nombre de cada proveedor):</b>${tiendas.map(([id, n]) => contado.filter(pid => [...grupos.get(pid).values()].some(x => x.por[id])).map(pid => `<button class="btn btn-sec" data-guia="${id}" data-gprov="${pid}">${esc(n)} · ${esc(provDe(pid)?.nombre || 'Sin proveedor')}</button>`).join('')).join('')}<span class="espacio"></span><button class="link" id="cs-guias">Guías anteriores</button></div>
       ${contado.map(id => `<h4 style="margin:10px 0 4px">${esc(provDe(id).nombre)} <span class="ayuda">${esc(provDe(id).telefono || '')}</span></h4>${tabla(grupos.get(id))}`).join('')}</section>` : ''}
     ${grupos.has(0) ? `<h4>⚠️ Sin proveedor asignado</h4><section class="graf"><p class="ayuda">Asígnales su proveedor en Existencias → Editar insumo (o se asigna solo la primera vez que se reciben con factura).</p>${tabla(grupos.get(0))}</section>` : ''}
     ${peds.some(p => p.estado !== 'en_camino') ? `<div class="adm-barra"><span class="espacio"></span><button class="btn btn-primario" id="cs-camino-todo">Aprobar todos y marcar en camino</button></div>` : ''}`;
@@ -5906,7 +5937,7 @@ function pintarConsolidado(c, ic, t, optsIns) {
   const bx = c.querySelector('#cs-xlsx');
   if (bx) bx.onclick = () => {   // Excel con todo (pedido del dueño, 23/11/2026)
     const n2 = v => Math.round(Number(v || 0) * 100) / 100, cu = id => Number(costoInsumo(id) || 0);
-    const condTxt = id => !id ? 'Sin proveedor' : provDe(id)?.condicion === 'contado' ? 'Contado' : 'Crédito' + (provDe(id)?.dias_credito ? ' ' + provDe(id).dias_credito + ' días' : '');
+    const condTxt = id => !id ? 'Sin proveedor' : provDe(id)?.condicion === 'prepagado' ? 'Prepagado' : provDe(id)?.condicion === 'contado' ? 'Contado' : 'Crédito' + (provDe(id)?.dias_credito ? ' ' + provDe(id).dias_credito + ' días' : '');
     const orden = [...credito, ...contado, ...(grupos.has(0) ? [0] : [])];
     const h1 = [['Proveedor', 'Condición', 'Teléfono', 'Insumo', 'Unidad', 'Total a comprar', ...tiendas.map(([, n]) => n), 'Costo unidad $', 'Valor aprox. $', 'Separar por tienda']];
     let gran = 0;
@@ -5933,10 +5964,10 @@ function pintarConsolidado(c, ic, t, optsIns) {
   };
   c.querySelectorAll('[data-cp]').forEach(b => b.onclick = () => copiarTexto(msgProv(Number(b.dataset.cp))));
   if (c.querySelector('#cs-guias')) c.querySelector('#cs-guias').onclick = verGuias;
-  c.querySelectorAll('[data-guia]').forEach(b => b.onclick = () => { const tid = Number(b.dataset.guia), ls = [];
-    contado.forEach(pid => grupos.get(pid).forEach((x, iid) => { if (!x.por[tid]) return; const pr = presIns(iid);
+  c.querySelectorAll('[data-guia]').forEach(b => b.onclick = () => { const tid = Number(b.dataset.guia), gp = Number(b.dataset.gprov) || 0, ls = [];
+    contado.filter(pid => pid === gp).forEach(pid => grupos.get(pid).forEach((x, iid) => { if (!x.por[tid]) return; const pr = presIns(iid);
       ls.push({ insumo_id: iid, cantidad: Math.round(x.por[tid] / pr.f * 100) / 100, concepto: x.nombre + (pr.f > 1 ? ' (' + pr.p + ')' : ''), precio: precioPres(iid), exento: !!pr.i?.iva_exento }); }));
-    abrirGuia(tid, ls, peds.filter(p => p.tienda_id === tid).map(p => p.id)); });
+    abrirGuia(tid, ls, peds.filter(p => p.tienda_id === tid).map(p => p.id), gp || null, notasPara(tid, gp ? [...grupos.get(gp).values()].filter(x => x.por[tid]) : []).join(' / ')); });
   if (c.querySelector('#cs-moto')) { c.querySelector('#cs-moto').onclick = () => copiarTexto(textoMoto());
     c.querySelector('#cs-moto-imp').onclick = () => { const w = window.open('', '_blank'); if (!w) return toast('Permite las ventanas emergentes para imprimir', true);
       w.document.write(`<html><head><title>Compra de contado</title><style>body{font-family:system-ui,sans-serif;padding:20px}table{border-collapse:collapse;width:100%;margin-bottom:14px}td,th{border:1px solid #ccc;padding:5px 8px;text-align:left}th{background:#f4ece4}</style></head><body>
@@ -5999,25 +6030,26 @@ function hojaRequisicionConsolidada(grupos, tiendas, orden) {
   for (const id of orden) { let sub = 0;
     for (const [iid, it] of [...grupos.get(id).entries()].sort((a, b) => a[1].nombre.localeCompare(b[1].nombre))) {
       const x = presIns(iid), pr = precioPres(iid), tq = n2(it.total / x.f), tot = n2(tq * pr); sub += tot;
-      f.push([++k, id ? provDe(id)?.nombre || '' : 'SIN PROVEEDOR', !id ? '' : provDe(id)?.condicion === 'contado' ? 'Contado' : 'Crédito', it.nombre.toUpperCase(), x.p || it.unidad, pr,
+      f.push([++k, id ? provDe(id)?.nombre || '' : 'SIN PROVEEDOR', !id ? '' : provDe(id)?.condicion === 'prepagado' ? 'Prepagado' : provDe(id)?.condicion === 'contado' ? 'Contado' : 'Crédito', it.nombre.toUpperCase(), x.p || it.unidad, pr,
         ...tiendas.map(([tid]) => it.por[tid] ? n2(it.por[tid] / x.f) : ''), tq, tot]); }
     const s1 = ['', 'Subtotal ' + (id ? provDe(id)?.nombre || '' : 'sin proveedor'), '', '', '', '', ...tiendas.map(() => ''), '', n2(sub)]; s1._neg = true; f.push(s1); gran += sub; }
   const ft = ['', 'TOTAL', '', '', '', '', ...tiendas.map(() => ''), '', n2(gran)]; ft._neg = true; f.push(ft);
   return { nombre: 'Requisición consolidada', filas: f, anchos: [8, 28, 10, 40, 20, 10, ...tiendas.map(() => 12), 11, 12] };
 }
 // ---- Guía de despacho ----
-function abrirGuia(t, lineas, pedidos) {
-  const ents = ENT?.entidades || [], rec = entTienda(t);
-  const G = { emisor: entCentral().id, lineas: lineas.map(l => ({ ...l })), forma: 'Efectivo', obs: '' };
+// 30/11/2026 (dueño): la nota de despacho sale a nombre del PROVEEDOR de contado (Minimarket, Víveres Caribe…), no de Chocomundo
+function abrirGuia(t, lineas, pedidos, provId = null, obs = '') {
+  const ents = ENT?.entidades || [], rec = entTienda(t), pv = provId ? provDe(provId) : null;
+  const G = { emisor: entCentral().id, lineas: lineas.map(l => ({ ...l })), forma: 'Efectivo', obs };
   const r = abrirModal(`<div class="modal-cab"><h3 class="titulo">🧾 Guía de despacho · ${esc(tiendaNombre(t))}</h3>
       <p>Lo de contado que la central compró y le manda a la tienda. Revisa cantidades y precios; al guardar toma el siguiente número y se imprime.</p></div>
     <div class="modal-cuerpo"><div id="gd-error" class="mensaje-error oculto"></div>
-      <div class="dos-campos"><label class="campo"><span>Sale de (emite)</span><select id="gd-em" class="sel">${ents.map(e => `<option value="${e.id}" ${e.id === G.emisor ? 'selected' : ''}>${esc(e.nombre)}</option>`).join('') || `<option value="">${esc(NEGOCIO_NOMBRE)}</option>`}</select></label>
+      <div class="dos-campos"><label class="campo"><span>Sale de (emite)</span><select id="gd-em" class="sel">${pv ? `<option value="p${pv.id}" selected>${esc(pv.nombre)} (proveedor)</option>` : ''}${ents.map(e => `<option value="${e.id}" ${!pv && e.id === G.emisor ? 'selected' : ''}>${esc(e.nombre)}</option>`).join('') || (pv ? '' : `<option value="">${esc(NEGOCIO_NOMBRE)}</option>`)}</select></label>
         <div class="campo"><span>Para (razón social de la tienda)</span><b>${esc(rec.nombre)}</b><span class="ayuda">${esc(rec.rif || '')}</span></div></div>
       <table class="tabla-simple num"><thead><tr><th class="der">Cantidad</th><th>Concepto o descripción</th><th class="der">Precio unitario $</th><th>Exento</th><th class="der">Total $</th><th></th></tr></thead><tbody id="gd-l"></tbody></table>
       <button class="link" id="gd-mas">+ Agregar renglón</button>
       <div class="dos-campos"><label class="campo"><span>Forma de pago</span><select id="gd-fp" class="sel">${['Efectivo', 'Transferencia', 'Pago Móvil', 'Otro'].map(x => `<option>${x}</option>`).join('')}</select></label>
-        <label class="campo"><span>Observaciones</span><input id="gd-obs" class="txt"></label></div>
+        <label class="campo"><span>Observaciones</span><input id="gd-obs" class="txt" value="${esc(G.obs)}"></label></div>
       <div id="gd-tot" class="kpis kpis-chico"></div></div>
     <div class="modal-pie"><button class="btn btn-sec" id="gd-x">Cancelar</button><span class="espacio"></span><button class="btn btn-primario" id="gd-ok">Guardar e imprimir</button></div>`, 900);
   const pintar = () => {
@@ -6036,16 +6068,17 @@ function abrirGuia(t, lineas, pedidos) {
   r.querySelector('#gd-x').onclick = cerrarModal;
   r.querySelector('#gd-ok').onclick = () => { const err = m => { r.querySelector('#gd-error').textContent = m; r.querySelector('#gd-error').classList.remove('oculto'); };
     const det = G.lineas.filter(l => l.cantidad > 0 && l.concepto); if (!det.length) return err('La guía no tiene renglones con cantidad');
-    const p = { tienda_id: t, emisor_id: Number(r.querySelector('#gd-em').value) || null, detalle: det, forma_pago: r.querySelector('#gd-fp').value, observaciones: limpiar(r.querySelector('#gd-obs').value) || null, pedidos };
+    const emv = r.querySelector('#gd-em').value, esProv = emv.startsWith('p');
+    const p = { tienda_id: t, emisor_id: esProv ? null : Number(emv) || null, proveedor_id: esProv ? Number(emv.slice(1)) : null, proveedor_nombre: esProv ? pv?.nombre : null, proveedor_rif: esProv ? pv?.rif : null, detalle: det, forma_pago: r.querySelector('#gd-fp').value, observaciones: limpiar(r.querySelector('#gd-obs').value) || null, pedidos };
     if (DEMO) { DX.guias = DX.guias || []; const ex = r2(det.filter(l => l.exento).reduce((a, l) => a + l.cantidad * l.precio, 0)), b = r2(det.filter(l => !l.exento).reduce((a, l) => a + l.cantidad * l.precio, 0));
       const g = { ...p, id: nid(), numero: DX.guias.length + 1, fecha: hoyVE(), detalle: det.map(l => ({ ...l, total: r2(l.cantidad * l.precio) })), exento_usd: ex, base_usd: b, iva_usd: r2(b * 0.16), total_usd: r2(ex + b * 1.16) };
       DX.guias.unshift(g); guardarDemo(); cerrarModal(); return imprimirGuia(g); }
     guardando(r.querySelector('#gd-ok'), async () => { const g = await rpc('pos_guia_crear', { p }); cerrarModal(); toast('Guía N° ' + String(g.numero).padStart(6, '0') + ' guardada'); imprimirGuia(g); }, err); };
 }
 function imprimirGuia(g) {
-  const em = entDe(g.emisor_id) || entCentral(), rc = entDe(g.receptor_id) || entTienda(g.tienda_id), [a, m, d] = g.fecha.split('-'), num = String(g.numero).padStart(6, '0');
+  const em = g.proveedor_id ? { nombre: g.proveedor_nombre || provDe(g.proveedor_id)?.nombre || '', rif: g.proveedor_rif || provDe(g.proveedor_id)?.rif || '', direccion: provDe(g.proveedor_id)?.direccion || '' } : entDe(g.emisor_id) || entCentral(), rc = entDe(g.receptor_id) || entTienda(g.tienda_id), [a, m, d] = g.fecha.split('-'), num = String(g.numero).padStart(6, '0');
   const w = window.open('', '_blank'); if (!w) return toast('Permite las ventanas emergentes para imprimir', true);
-  const logo = LOGO_DOC ? `<img src="${new URL(LOGO_DOC, location.href).href}" style="height:62px">` : '';
+  const logo = !g.proveedor_id && LOGO_DOC ? `<img src="${new URL(LOGO_DOC, location.href).href}" style="height:62px">` : '';
   w.document.write(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>Guía de despacho ${num}</title><style>
     @page{size:letter;margin:12mm} body{font:12px Arial,sans-serif;color:#222} .cab{display:flex;gap:14px;align-items:center;border-bottom:2px solid #5a2d1a;padding-bottom:8px}
     .cab h1{font-size:20px;margin:0;color:#5a2d1a} .cab p{margin:2px 0} .tit{display:flex;justify-content:space-between;align-items:center;margin:10px 0}
@@ -6054,7 +6087,7 @@ function imprimirGuia(g) {
     .r{text-align:right} .pie{display:flex;justify-content:space-between;gap:14px;margin-top:10px} .tot td{border:1px solid #333;padding:4px 8px} .firma{margin-top:40px;display:flex;justify-content:space-around}
     .firma div{border-top:1px solid #333;width:40%;text-align:center;padding-top:4px}</style></head><body>
     <div class="cab">${logo}<div><h1>${esc(em.nombre)}</h1><p>RIF: ${esc(em.rif || '')}</p><p>${esc(em.direccion || '')}</p></div></div>
-    <div class="tit"><b>GUÍA DE DESPACHO</b><span class="num">N° ${num}</span><table class="fecha"><tr><td>Día</td><td>Mes</td><td>Año</td></tr><tr><td>${d}</td><td>${m}</td><td>${a}</td></tr></table></div>
+    <div class="tit"><b>${g.proveedor_id ? 'NOTA DE DESPACHO' : 'GUÍA DE DESPACHO'}</b><span class="num">N° ${num}</span><table class="fecha"><tr><td>Día</td><td>Mes</td><td>Año</td></tr><tr><td>${d}</td><td>${m}</td><td>${a}</td></tr></table></div>
     <p><b>Nombre o razón social:</b> ${esc(rc.nombre)}<br><b>Domicilio fiscal:</b> ${esc(rc.direccion || tiendaNombre(g.tienda_id))}<br><b>RIF:</b> ${esc(rc.rif || '')} &nbsp; · &nbsp; <b>Condiciones de pago:</b> Contado</p>
     <table class="d"><thead><tr><th class="r">Cantidad</th><th>Concepto o descripción</th><th class="r">Precio unitario</th><th class="r">Total</th></tr></thead><tbody>
     ${g.detalle.map(l => `<tr><td class="r">${fmtCant(Number(l.cantidad))}</td><td>${esc(l.concepto)}${l.exento ? ' (Exento)' : ''}</td><td class="r">${usd(Number(l.precio))}</td><td class="r">${usd(Number(l.total))}${l.exento ? ' (E)' : ''}</td></tr>`).join('')}</tbody></table>
@@ -6069,7 +6102,7 @@ async function verGuias() {
   try { gs = DEMO ? (DX.guias || []) : await rpc('pos_guias_lista', { p_tienda: null }); } catch (e) { return toast(e.message, true); }
   const r = abrirModal(`<div class="modal-cab"><h3 class="titulo">🧾 Guías de despacho</h3></div><div class="modal-cuerpo">
     <table class="tabla-simple num"><thead><tr><th>N°</th><th>Fecha</th><th>Tienda</th><th class="der">Renglones</th><th class="der">Total</th><th></th></tr></thead><tbody>
-    ${gs.map(g => `<tr><td>${String(g.numero).padStart(6, '0')}</td><td>${fechaCorta(g.fecha)}</td><td>${esc(tiendaNombre(g.tienda_id))}</td><td class="der">${g.detalle.length}</td><td class="der">${usd(Number(g.total_usd))}</td>
+    ${gs.map(g => `<tr><td>${String(g.numero).padStart(6, '0')}</td><td>${fechaCorta(g.fecha)}</td><td>${esc(tiendaNombre(g.tienda_id))}${g.proveedor_nombre ? ' · <small>' + esc(g.proveedor_nombre) + '</small>' : ''}</td><td class="der">${g.detalle.length}</td><td class="der">${usd(Number(g.total_usd))}</td>
       <td><button class="link" data-g="${g.id}">Reimprimir</button></td></tr>`).join('') || '<tr><td colspan="6" class="vacio">Todavía no hay guías.</td></tr>'}</tbody></table></div>
     <div class="modal-pie"><span class="espacio"></span><button class="btn btn-primario" id="gl-x">Cerrar</button></div>`, 760);
   r.querySelector('#gl-x').onclick = cerrarModal;
@@ -6443,7 +6476,7 @@ function estadoPres(f, hoy = hoyVE()) {
   const d = diasEntre(hoy, tope) - 1;
   return d <= 7 ? `<span class="badge abierta">${d === 0 ? 'Vence hoy' : d === 1 ? 'Vence mañana' : `Vence en ${d} días`}</span>` : `<span class="badge">${f.pagado ? 'Abonado' : 'Por pagar'}</span>`;
 }
-const condProv = p => p?.condicion === 'contado' ? '<span class="badge">Contado</span>' : p?.dias_credito ? `<span class="badge abierta">Crédito ${p.dias_credito} días</span>` : '<span class="badge abierta">Crédito</span>';
+const condProv = p => p?.condicion === 'prepagado' ? '<span class="badge mal">Prepagado: pagar antes</span>' : p?.condicion === 'contado' ? '<span class="badge">Contado</span>' : p?.dias_credito ? `<span class="badge abierta">Crédito ${p.dias_credito} días</span>` : '<span class="badge abierta">Crédito</span>';
 
 function resumenMesGastos() {
   const t = S.tienda.id, mes = GAS.mes || mesVE(), desde = mes + '-01', finMes = finDeMes(mes), hasta = finMes < hoyVE() ? finMes : hoyVE();
@@ -6528,7 +6561,7 @@ function editarProveedor(p) {
     <div class="dos-campos"><label class="campo"><span>RIF</span><input id="pv-rif" class="txt" placeholder="J-12345678-9" value="${esc(p?.rif || '')}"></label>
       <label class="campo"><span>Teléfono (WhatsApp)</span><input id="pv-tel" class="txt" inputmode="tel" value="${esc(p?.telefono || '')}"></label></div>
     <label class="campo"><span>Tipo de mercancía (en pocas palabras)</span><input id="pv-vende" class="txt" value="${esc(p?.vende || '')}" placeholder="Ej. lácteos, desechables, siropes…"></label>
-    <div class="dos-campos"><label class="campo"><span>¿Cómo se le paga? *</span><select id="pv-cond" class="sel"><option value="credito" ${p?.condicion !== 'contado' ? 'selected' : ''}>A crédito (se le pide y se paga después)</option><option value="contado" ${p?.condicion === 'contado' ? 'selected' : ''}>De contado (se compra y se paga en el momento)</option></select></label>
+    <div class="dos-campos"><label class="campo"><span>¿Cómo se le paga? *</span><select id="pv-cond" class="sel"><option value="credito" ${p?.condicion !== 'contado' ? 'selected' : ''}>A crédito (se le pide y se paga después)</option><option value="contado" ${p?.condicion === 'contado' ? 'selected' : ''}>De contado (se compra y se paga en el momento)</option><option value="prepagado" ${p?.condicion === 'prepagado' ? 'selected' : ''}>Prepagado (hay que pagarle ANTES para que despache)</option></select></label>
       <label class="campo" id="pv-dias-c"><span>Días de crédito</span><input id="pv-dias" class="txt num" inputmode="numeric" value="${p?.dias_credito ?? ''}" placeholder="Ej. 15"></label></div>
     <p class="ayuda">Al recibir mercancía de este proveedor, la forma de pago y los días salen solos. Y cada factura que se carga los actualiza: si vence el mismo día queda <b>contado</b>; si vence después, <b>crédito</b> a esos días.</p>
     <div class="campo"><span>Materia prima que le compramos (es su proveedor habitual)</span>
@@ -6538,7 +6571,7 @@ function editarProveedor(p) {
       <p class="ayuda">"comprado" = aparece en sus facturas. Lo que marques aquí sale con este proveedor en los pedidos y en el consolidado.</p></div></div>
     <div class="modal-pie"><button type="button" class="btn btn-sec" id="pv-x">Cancelar</button><span class="espacio"></span><button class="btn btn-primario">Guardar</button></div></form>`, 620);
   r.querySelector('#pv-q').oninput = e => { const q = e.target.value.toLowerCase(); r.querySelectorAll('.pv-ins').forEach(l => l.classList.toggle('oculto', !!q && !l.dataset.n.includes(q))); };
-  const dias = () => r.querySelector('#pv-dias-c').classList.toggle('oculto', r.querySelector('#pv-cond').value === 'contado');
+  const dias = () => r.querySelector('#pv-dias-c').classList.toggle('oculto', r.querySelector('#pv-cond').value !== 'credito');
   r.querySelector('#pv-cond').onchange = dias; dias();
   r.querySelector('#pv-x').onclick = cerrarModal;
   r.querySelector('#f-pv').onsubmit = e => { e.preventDefault();
@@ -6741,14 +6774,15 @@ const PERMISOS = [
     ['recetas', 'Cambiar recetas (qué insumos descuenta cada producto y cada topping)']]],
   ['Gestión de gente', [['nomina', 'Nómina, trabajadores, liquidaciones y constancias'], ['bonos', 'Bonos y evaluación de líderes y gerentes'], ['postulaciones', 'Postulaciones de empleo']]]];
 const PERM_KEYS = PERMISOS.flatMap(g => g[1]).map(([k]) => k);
-const ROLES_EQUIPO = ['encargada', 'cajera', 'gerente', 'produccion', 'nomina', 'mercadeo', 'contadora'];
+const ROLES_EQUIPO = ['encargada', 'cajera', 'gerente', 'produccion', 'nomina', 'mercadeo', 'contadora', 'fabrica'];
 // Lo que trae cada rol "de fábrica" (igual que pos_permisos_base en el servidor)
 function permBase(rol) {
   const si = { encargada: k => !['compras_aprobar', 'ventas_abiertas', 'nomina', 'bonos', 'postulaciones'].includes(k), gerente: k => !['nomina', 'bonos'].includes(k),
     cajera: k => ['anular', 'productos', 'opciones', 'prod_crear', 'prod_opciones', 'categorias', 'grupos', 'recetas', 'inventario', 'inv_recibir', 'inv_mermas', 'inv_conteo', 'inv_pedidos', 'inv_produccion', 'inv_editar'].includes(k),
     produccion: k => ['sin_clave', 'recetas', 'inventario', 'inv_recibir', 'inv_mermas', 'inv_conteo', 'inv_pedidos', 'inv_produccion', 'inv_editar'].includes(k),
     nomina: k => ['nomina', 'bonos', 'postulaciones', 'solpe'].includes(k), mercadeo: k => k === 'solpe',
-    contadora: k => ['sin_clave', 'panel', 'cierres', 'gastos', 'reportes', 'solpe'].includes(k) }[rol];
+    contadora: k => ['sin_clave', 'panel', 'cierres', 'gastos', 'reportes', 'solpe'].includes(k),
+    fabrica: k => ['sin_clave', 'panel', 'gastos', 'reportes', 'solpe', 'inv_pedidos', 'compras_aprobar', 'inventario', 'inv_recibir', 'inv_mermas', 'inv_conteo', 'inv_produccion', 'inv_editar', 'recetas'].includes(k) }[rol];
   return si ? Object.fromEntries(PERM_KEYS.map(k => [k, si(k)])) : null;
 }
 let ROL_PERM = {};   // lo que el dueño marcó para cada rol (real: pos_roles_permisos; demo: DX.rolPermisos)
@@ -6771,7 +6805,7 @@ const INV_PERM = { existencias: 'inventario', movs: 'inventario', recibir: 'inv_
   conteo: 'inv_conteo', recetas: 'inventario', bloqueos: 'inventario' };
 const reemDe = pz => pz.clave[0] === 'o' ? (DX.reemplazos || []).find(x => x.opcion_id === Number(pz.clave.slice(1))) : null;
 const nomIns = id => DX.insumos.find(i => i.id === id)?.nombre || ('Insumo ' + id);
-const esRolSinCaja = () => ['nomina', 'mercadeo', 'contadora'].includes(S.perfil?.rol);   // nunca venden
+const esRolSinCaja = () => ['nomina', 'mercadeo', 'contadora', 'fabrica'].includes(S.perfil?.rol);   // nunca venden
 const soloVistaNomina = () => esRolSinCaja() && !Object.keys(TAB_PERM).some(t => t !== 'nomina' && t !== 'compras' && puedeTab(t)) && !puede('inv_pedidos') && !puede('compras_aprobar');
 const tieneAdmin = () => S.perfil?.rol === 'dueno' || Object.keys(TAB_PERM).some(puedeTab);
 
@@ -6901,7 +6935,7 @@ function pintarUsuariosPersonas(cont) {
         ['gerente', 'Gerente: todo lo de las tiendas que le asignes, y aprueba pedidos'], ['produccion', 'Producción: inventario y producción'],
         ['nomina', 'Gestión gente: nómina, bonos y postulaciones (no necesita tienda)'], ['mercadeo', 'Mercadeo: solicitudes de pago (no necesita tienda)'],
         ['contadora', 'Contadora: ve gastos, pagos, cierres y reportes de las tiendas que marques (nunca vende)'],
-        ['socio_tienda', 'Socio de tienda: igual que el dueño (ve y toca todo, todas las tiendas)'], ['socio_fabrica', 'Socio de fábrica: igual que el dueño (ve y toca todo, todas las tiendas)']]
+        ['fabrica', 'Fábrica: compras, inventario de la fábrica, gastos y solicitudes de pago (nunca vende; márcale 🏭 La Fábrica)'], ['socio_tienda', 'Socio de tienda: igual que el dueño (ve y toca todo, todas las tiendas)'], ['socio_fabrica', 'Socio de fábrica: igual que el dueño (ve y toca todo, todas las tiendas)']]
         .map(([k, n]) => `<option value="${k}" ${u?.rol === k ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
       <div class="campo"><span>Tiendas *</span><div class="opciones">${(DEMO ? DEMO_DATA.tiendas : S.tiendas).map(t => `<label class="op"><input type="checkbox" class="us-t" value="${t.id}" ${u?.tiendas.includes(t.id) || (!u && t.id === S.tienda.id) ? 'checked' : ''}> ${esc(t.nombre)}</label>`).join('')}
         ${(S.tiendasSinCaja || []).map(t => `<label class="op"><input type="checkbox" class="us-t" value="${t.id}" ${u?.tiendas.includes(t.id) ? 'checked' : ''}> 🏭 ${esc(t.nombre)}</label>`).join('')}</div>
