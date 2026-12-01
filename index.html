@@ -6213,6 +6213,65 @@ async function cargarCxpReal() {
   DX.cxpFijos = d.fijos.map(f => ({ ...f, monto_usd: num(f.monto_usd) }));
   DX.cxp = d.cuentas.map(c => ({ ...c, monto_usd: num(c.monto_usd), pagado_usd: num(c.pagado_usd), pagos: (c.pagos || []).map(p => ({ ...p, usd: num(p.usd) })) }));
 }
+// ---- 🏦 LIBRO DE BANCO (etapa 55, 30/11/2026, dueño): cuánto hay disponible vs. lo que hay que pagar ----
+const BANCO = { cuenta: null };
+async function pintarBanco(c) {
+  c.innerHTML = '<p class="ayuda">Cargando…</p>';
+  let d, plan;
+  try { [d, plan] = await Promise.all([rpc('pos_banco_datos'), rpc('pos_plan_pagos', { p_clave: A.clave, p_tienda: S.tienda.id, p_hasta: sumarDias(hoyVE(), 7) })]); }
+  catch (e) { c.innerHTML = `<p class="mensaje-error">${esc(e.message)}</p>`; return; }
+  const hoy = hoyVE(), cs = d.cuentas.map(x => ({ ...x, saldo: num(x.saldo), saldo_inicial_usd: num(x.saldo_inicial_usd) })), tasa = Number(S.tasa?.tasa || 0);
+  const disp = r2(cs.reduce((a, x) => a + x.saldo, 0));
+  const pl = (plan || []).map(x => ({ ...x, saldo: num(x.saldo) }));
+  const hoyPagar = r2(pl.filter(x => x.vence <= hoy).reduce((a, x) => a + x.saldo, 0)), semana = r2(pl.reduce((a, x) => a + x.saldo, 0));
+  const sem = (v, n) => v >= n ? `<span class="badge ok">Alcanza (sobran ${usd(v - n)})</span>` : `<span class="badge mal">Faltan ${usd(n - v)}</span>`;
+  const cu = cs.find(x => x.id === BANCO.cuenta) || null;
+  c.innerHTML = `<p class="ayuda">Simulación de libro de banco: cada cuenta arranca con su <b>saldo inicial</b>; se le suman las <b>ventas</b> que entran por sus formas de cobro y se le restan los <b>pagos</b> hechos en el sistema por sus métodos, los que la contadora carga en el <b>balance</b> (si la marcas) y los movimientos a mano. Todo en dólares (Bs. a la tasa de cada venta o pago).</p>
+    <div class="kpis"><div class="kpi"><small>Disponible en todas las cuentas</small><b>${usd(disp)}</b>${tasa ? `<small>≈ ${ves(disp * tasa)}</small>` : ''}</div>
+      <div class="kpi"><small>Hay que pagar hoy (incluye vencido)</small><b>${usd(hoyPagar)}</b>${sem(disp, hoyPagar)}</div>
+      <div class="kpi"><small>Por pagar hasta el ${fechaCorta(sumarDias(hoy, 7))}</small><b>${usd(semana)}</b>${sem(disp, semana)}</div></div>
+    <div class="adm-barra"><h4 style="margin:0">Cuentas</h4><span class="espacio"></span><button class="btn btn-primario" id="bc-nueva">+ Cuenta</button></div>
+    <table class="tabla-simple num"><thead><tr><th>Cuenta</th><th>Tienda</th><th>Entra por</th><th>Sale por</th><th class="der">Saldo inicial</th><th class="der">Disponible</th><th></th></tr></thead><tbody>
+      ${cs.map(x => `<tr class="${cu?.id === x.id ? 'sel' : ''}"><td><b>${esc(x.nombre)}</b> <small class="ayuda">${esc(x.moneda)}</small></td><td>${x.tienda_id ? esc(tiendaNombre(x.tienda_id) || '') : 'Todas'}</td>
+        <td class="chico">${esc((x.formas || []).map(f => (d.formas || []).find(z => z.id === f)?.nombre).filter(Boolean).join(', ') || '—')}</td>
+        <td class="chico">${esc([...(x.metodos || []), ...(x.recibe_balance ? ['pagos del balance'] : [])].join(', ') || '—')}</td>
+        <td class="der">${usd(x.saldo_inicial_usd)}<br><small class="ayuda">desde ${fechaCorta(x.fecha_inicial)}</small></td><td class="der"><b class="${x.saldo < 0 ? 'rojo' : ''}">${usd(x.saldo)}</b>${x.moneda === 'VES' && tasa ? `<br><small class="ayuda">≈ ${ves(x.saldo * tasa)}</small>` : ''}</td>
+        <td><button class="link" data-bver="${x.id}">Movimientos</button> <button class="link" data-bed="${x.id}">Editar</button></td></tr>`).join('') || '<tr><td colspan="7" class="vacio">Crea tus cuentas (ej.: Banco Venezuela Bs., Banesco, Efectivo $) con su saldo de hoy.</td></tr>'}</tbody></table>
+    ${cu ? `<section class="graf"><div class="adm-barra"><h4 style="margin:0">Movimientos · ${esc(cu.nombre)}</h4><span class="espacio"></span><button class="btn btn-sec" id="bc-mov">+ Movimiento a mano</button></div>
+      <table class="tabla-simple num"><thead><tr><th>Fecha</th><th>Concepto</th><th class="der">Entra</th><th class="der">Sale</th><th></th></tr></thead><tbody>
+      <tr><td>${fechaCorta(cu.fecha_inicial)}</td><td><b>Saldo inicial</b></td><td class="der">${usd(cu.saldo_inicial_usd)}</td><td></td><td></td></tr>
+      ${(cu.movs || []).slice(0, 300).map(m => `<tr><td>${fechaCorta(m.fecha)}</td><td>${esc(m.concepto)}${m.tipo === 'manual' ? ' <small class="ayuda">(a mano)</small>' : ''}</td>
+        <td class="der">${num(m.monto) > 0 ? usd(num(m.monto)) : ''}</td><td class="der">${num(m.monto) < 0 ? usd(-num(m.monto)) : ''}</td><td>${m.tipo === 'manual' ? `<button class="link rojo" data-bbor="${m.id}">Borrar</button>` : ''}</td></tr>`).join('')}</tbody></table></section>` : ''}`;
+  c.querySelectorAll('[data-bver]').forEach(b => b.onclick = () => { BANCO.cuenta = BANCO.cuenta === Number(b.dataset.bver) ? null : Number(b.dataset.bver); pintarBanco(c); });
+  const editar = x => {
+    const r = abrirModal(`<form id="f-bc"><div class="modal-cab"><h3 class="titulo">${x ? 'Editar cuenta' : 'Nueva cuenta'}</h3></div><div class="modal-cuerpo"><div id="bc-error" class="mensaje-error oculto"></div>
+      <div class="dos-campos"><label class="campo"><span>Nombre *</span><input id="bc-n" class="txt" value="${esc(x?.nombre || '')}" placeholder="Ej. Banesco jurídica Sambil"></label>
+        <label class="campo"><span>Moneda</span><select id="bc-m" class="sel"><option value="VES" ${x?.moneda !== 'USD' ? 'selected' : ''}>Bolívares</option><option value="USD" ${x?.moneda === 'USD' ? 'selected' : ''}>Dólares</option></select></label></div>
+      <div class="dos-campos"><label class="campo"><span>Tienda</span><select id="bc-t" class="sel"><option value="">Todas</option>${conFabrica(S.tiendas).map(t => `<option value="${t.id}" ${x?.tienda_id === t.id ? 'selected' : ''}>${esc(t.nombre)}</option>`).join('')}</select></label>
+        <label class="campo"><span>Saldo inicial en $ y desde qué fecha</span><div class="dos-campos"><input id="bc-s" class="txt num" inputmode="decimal" value="${x ? fmt.format(x.saldo_inicial_usd) : ''}"><input id="bc-f" type="date" class="txt" value="${x?.fecha_inicial || hoyVE()}"></div></label></div>
+      <div class="campo"><span>Entran aquí las ventas cobradas por…</span><div class="opciones">${(d.formas || []).map(f => `<label class="op"><input type="checkbox" class="bc-fo" value="${f.id}" ${x?.formas?.includes(f.id) ? 'checked' : ''}> ${esc(f.nombre)}</label>`).join('')}</div></div>
+      <div class="campo"><span>Salen de aquí los pagos hechos en el sistema por…</span><div class="opciones">${(d.metodos || []).map(m => `<label class="op"><input type="checkbox" class="bc-me" value="${esc(m)}" ${x?.metodos?.includes(m) ? 'checked' : ''}> ${esc(m)}</label>`).join('')}</div></div>
+      <label class="interruptor"><input type="checkbox" id="bc-b" ${x?.recibe_balance ? 'checked' : ''}><span>Los pagos que la contadora carga en el balance salen de esta cuenta</span></label>
+      ${x ? `<label class="interruptor"><input type="checkbox" id="bc-a" checked><span>Activa</span></label>` : ''}</div>
+      <div class="modal-pie"><button type="button" class="btn btn-sec" id="bc-x">Cancelar</button><span class="espacio"></span><button class="btn btn-primario">Guardar</button></div></form>`, 700);
+    r.querySelector('#bc-x').onclick = cerrarModal;
+    r.querySelector('#f-bc').onsubmit = e => { e.preventDefault(); const err = m => { r.querySelector('#bc-error').textContent = m; r.querySelector('#bc-error').classList.remove('oculto'); };
+      const p = { id: x?.id || null, nombre: limpiar(r.querySelector('#bc-n').value), moneda: r.querySelector('#bc-m').value, tienda_id: r.querySelector('#bc-t').value || null,
+        saldo_inicial_usd: r2(leerNum(r.querySelector('#bc-s').value) || 0), fecha_inicial: r.querySelector('#bc-f').value,
+        formas: [...r.querySelectorAll('.bc-fo:checked')].map(i => Number(i.value)), metodos: [...r.querySelectorAll('.bc-me:checked')].map(i => i.value),
+        recibe_balance: r.querySelector('#bc-b').checked, activo: r.querySelector('#bc-a') ? r.querySelector('#bc-a').checked : true };
+      if (p.nombre.length < 2) return err('Escribe el nombre');
+      guardando(r.querySelector('.btn-primario'), async () => { await rpc('pos_banco_guardar_cuenta', { p }); cerrarModal(); toast('Cuenta guardada'); pintarBanco(c); }, err); };
+  };
+  c.querySelector('#bc-nueva').onclick = () => editar(null);
+  c.querySelectorAll('[data-bed]').forEach(b => b.onclick = () => editar(cs.find(x => x.id === Number(b.dataset.bed))));
+  if (c.querySelector('#bc-mov')) c.querySelector('#bc-mov').onclick = async () => {
+    const con = prompt('Concepto (ej.: Comisión bancaria, Transferencia entre cuentas, Aporte de socio):'); if (!con) return;
+    const m = leerNum(prompt('Monto en $ (positivo si ENTRA, negativo si SALE):') || ''); if (!m) return;
+    try { await rpc('pos_banco_mov', { p_cuenta: cu.id, p_fecha: hoyVE(), p_monto: m, p_concepto: con }); pintarBanco(c); } catch (e) { toast(e.message, true); } };
+  c.querySelectorAll('[data-bbor]').forEach(b => b.onclick = async () => { if (!confirm('¿Borrar este movimiento?')) return;
+    try { await rpc('pos_banco_mov', { p_cuenta: cu.id, p_fecha: null, p_monto: 0, p_concepto: '', p_borrar: Number(b.dataset.bbor) }); pintarBanco(c); } catch (e) { toast(e.message, true); } });
+}
 async function cargarPlanReal() {
   const hasta = rangoPlan(PROV.rango)[1];
   REAL.plan = (await rpc('pos_plan_pagos', { p_clave: A.clave, p_tienda: S.tienda.id, p_hasta: hasta }))
@@ -6518,10 +6577,11 @@ function pintarAdmProveedores() {
       <div class="kpi"><span>Salidas de caja</span><b class="num">${usd(R.salUsd)}</b><i>${R.sal.length} salidas</i></div>
       <div class="kpi"><span>Utilidad ${R.completo ? 'del mes' : 'hasta hoy'}</span><b class="num ${R.util < 0 ? 'rojo' : 'verde'}">${usd(R.util)}</b><i>${R.completo ? 'mes completo' : `con la parte de los gastos que va del mes (${usd(R.gastosHasta)})`}</i></div>
       <div class="kpi"><span>Vencido sin pagar</span><b class="num ${vencido > 0 ? 'rojo' : ''}">${usd(vencido)}</b><i>facturas, presupuesto y otros</i></div></div>
-    <nav class="sub-tabs prov-vistas">${[['presupuesto', '📋 Presupuesto del mes'], ['plan', '📅 Plan de pagos'], ['facturas', '🧾 Facturas de proveedores'], ['gastos', `Otros por pagar${abiertasCxp.length ? ` (${abiertasCxp.length})` : ''}`]]
+    <nav class="sub-tabs prov-vistas">${[['presupuesto', '📋 Presupuesto del mes'], ['plan', '📅 Plan de pagos'], ['facturas', '🧾 Facturas de proveedores'], ['gastos', `Otros por pagar${abiertasCxp.length ? ` (${abiertasCxp.length})` : ''}`], ...(S.perfil.rol === 'dueno' && !DEMO ? [['banco', '🏦 Banco y disponible']] : [])]
       .map(([k, n]) => `<button class="sub-tab ${PROV.vista === k ? 'activa' : ''}" data-pv="${k}">${n}</button>`).join('')}</nav><div id="prov-cont"></div>`;
   $('gp-mes').onchange = e => { GAS.mes = e.target.value || mesVE(); DEMO ? pintarAdmProveedores() : refrescarAdmin(); };
   raiz.querySelectorAll('[data-pv]').forEach(b => b.onclick = () => { PROV.vista = b.dataset.pv; DEMO ? pintarAdmProveedores() : refrescarAdmin(); });
+  if (PROV.vista === 'banco') return pintarBanco($('prov-cont'));
   if (PROV.vista === 'gastos') return pintarGastosPorPagar($('prov-cont'));
   if (PROV.vista === 'plan') return pintarPlanPagos($('prov-cont'));
   if (PROV.vista === 'presupuesto') return pintarPresupuesto($('prov-cont'));
