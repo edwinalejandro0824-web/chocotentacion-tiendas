@@ -4837,9 +4837,43 @@ async function pintarInvBloqueos(ic) {
     else indexarBloqueos(await rpc('pos_stock_rebloquear', { p_tienda: S.tienda.id, p_id: Number(b.dataset.rb) }));
     toast('Bloqueado otra vez'); pintarInvBloqueos(ic); }));
 }
+// 01/12/2026 (dueño): DESPACHAR de una sede a otra (La Fábrica → tiendas): sale de aquí y entra allá al costo de aquí (rpc pos_traspaso)
+const DESP = { destino: null, cant: {}, q: '' };
+async function pintarDespachar(ic, t, activos) {
+  const sedes = conFabrica(S.tiendas || []).filter(x => x.id !== t);
+  if (!DESP.destino || !sedes.some(x => x.id === DESP.destino)) DESP.destino = sedes[0]?.id || null;
+  const conStock = activos.filter(i => stockDe(i, t) > 0).sort((a, b) => a.nombre.localeCompare(b.nombre));
+  const q = DESP.q.toLowerCase(), vis = conStock.filter(i => !q || i.nombre.toLowerCase().includes(q));
+  let hist = []; try { hist = await rpc('pos_traspasos_lista', { p_tienda: t }); } catch (e) {}
+  const total = () => r2(Object.entries(DESP.cant).reduce((a, [id, c]) => a + (c > 0 ? c * (DX.insumos.find(i => i.id === Number(id))?.costo_usd || 0) : 0), 0));
+  ic.innerHTML = `<p class="ayuda">Cuando <b>${esc(S.tienda.nombre)}</b> le manda mercancía a otra sede (ej. La Fábrica a una tienda): se descuenta de aquí y se suma allá, con el costo de aquí. La otra sede NO tiene que cargarlo en "Recibir mercancía".</p>
+    ${sedes.length ? `<div class="adm-barra"><label>Despachar a: <select id="dp-dest" class="sel corto">${sedes.map(x => `<option value="${x.id}" ${x.id === DESP.destino ? 'selected' : ''}>${esc(x.nombre)}</option>`).join('')}</select></label>
+      <input id="dp-q" class="txt" placeholder="Buscar insumo" value="${esc(DESP.q)}" style="max-width:220px"><span class="espacio"></span><b class="num" id="dp-tot">${usd(total())}</b>
+      <input id="dp-nota" class="txt" placeholder="Nota (ej. pedido N° 15)" style="max-width:200px"><button class="btn btn-primario" id="dp-ok">🚚 Despachar</button></div>
+    <table class="tabla-simple num"><thead><tr><th>Insumo</th><th class="der">Hay aquí</th><th class="der">Despachar</th></tr></thead><tbody>
+      ${vis.map(i => `<tr><td>${esc(i.nombre)}</td><td class="der">${esc(fmtCant(stockDe(i, t)))} ${esc(i.unidad)}</td>
+        <td class="der"><input class="txt num dp-c" data-i="${i.id}" inputmode="decimal" style="width:110px" value="${DESP.cant[i.id] ? fmtCant(DESP.cant[i.id]) : ''}"> ${esc(i.unidad)}</td></tr>`).join('') || '<tr><td colspan="3" class="vacio">No hay existencias para despachar. Primero carguen el inventario (Conteo físico o Recibir mercancía).</td></tr>'}</tbody></table>` : '<p class="vacio">No tienes otra sede a donde despachar.</p>'}
+    <h4 style="margin-top:18px">Despachos anteriores</h4>
+    <table class="tabla-simple num"><thead><tr><th>Fecha</th><th>De → A</th><th>Insumos</th><th class="der">Valor</th><th>Registró</th></tr></thead><tbody>
+      ${hist.map(h => `<tr><td>${esc(fechaHora(h.fecha))}</td><td>${esc(h.origen)} → ${esc(h.destino)}</td><td class="chico">${esc(h.detalle.map(d => `${d.nombre}: ${fmtCant(num(d.cantidad))}`).join(' · '))}${h.nota ? `<br><small class="ayuda">${esc(h.nota)}</small>` : ''}</td><td class="der">${usd(num(h.total_usd))}</td><td>${esc(h.por_nombre || '')}</td></tr>`).join('') || '<tr><td colspan="5" class="vacio">Todavía no hay despachos.</td></tr>'}</tbody></table>`;
+  if (!sedes.length) return;
+  ic.querySelector('#dp-dest').onchange = e => { DESP.destino = Number(e.target.value); };
+  ic.querySelector('#dp-q').onchange = e => { DESP.q = e.target.value; pintarDespachar(ic, t, activos); };
+  ic.querySelectorAll('.dp-c').forEach(x => x.oninput = () => { const n = leerCantInv(x.value, DX.insumos.find(i => i.id === Number(x.dataset.i))?.unidad); DESP.cant[x.dataset.i] = n > 0 ? n : 0; ic.querySelector('#dp-tot').textContent = usd(total()); });
+  ic.querySelector('#dp-ok').onclick = async () => {
+    const items = Object.entries(DESP.cant).filter(([, c]) => c > 0).map(([id, c]) => ({ insumo_id: Number(id), cantidad: c }));
+    if (!items.length) return toast('Escribe cuánto despachas', true);
+    const malos = items.filter(x => x.cantidad > stockDe(DX.insumos.find(i => i.id === x.insumo_id), t) + 1e-9);
+    if (malos.length && !confirm(`Ojo: despachas más de lo que hay aquí en ${malos.length} insumo(s). ¿Seguir igual?`)) return;
+    const dn = sedes.find(x => x.id === DESP.destino)?.nombre;
+    if (!confirm(`¿Despachar ${items.length} insumo(s) de ${S.tienda.nombre} a ${dn} por ${usd(total())}?`)) return;
+    try { await rpc('pos_traspaso', { p_clave: A.clave, p_origen: t, p_destino: DESP.destino, p: { items, nota: limpiar(ic.querySelector('#dp-nota').value) || null } });
+      DESP.cant = {}; toast('Despacho registrado'); refrescarAdmin(); } catch (e) { toast(e.message, true); }
+  };
+}
 function pintarAdmInventario() {
   const cont = $('adm-contenido'), t = S.tienda.id;
-  const subs = [['existencias', 'Existencias'], ['recibir', 'Recibir mercancía'], ['produccion', 'Producción'], ['merma', 'Mermas'], ['conteo', 'Conteo físico'], ['recetas', 'Recetas y costos'], ['movs', 'Movimientos'], ['bloqueos', '🚫 Sin stock']];
+  const subs = [['existencias', 'Existencias'], ['recibir', 'Recibir mercancía'], ['produccion', 'Producción'], ['merma', 'Mermas'], ['conteo', 'Conteo físico'], ['recetas', 'Recetas y costos'], ['movs', 'Movimientos'], ['bloqueos', '🚫 Sin stock'], ...(DEMO ? [] : [['despachar', '🚚 Despachar a otra sede']])];
   const subsOk = subs.filter(([k]) => puede(INV_PERM[k] || 'inventario') || (k === 'recetas' && puede('recetas')));
   if (!subsOk.some(([k]) => k === INV.sub)) INV.sub = subsOk[0]?.[0] || 'existencias';
   cont.innerHTML = `<div class="adm-barra"><p>Inventario de <b>${esc(S.tienda.nombre)}</b>. Cada venta descuenta lo que usa según su receta.${DEMO ? ' Las cantidades y costos de ejemplo hay que cambiarlos por los reales.' : (DX.insumos.length ? '' : ' Todavía no hay insumos: agrégalos con <b>+ Insumo</b> y luego arma las recetas.')}</p></div>
@@ -4851,6 +4885,7 @@ function pintarAdmInventario() {
   const todosAct = DX.insumos.filter(i => i.activo !== false).sort((a, b) => a.nombre.localeCompare(b.nombre));
   const etqIns = i => `${esc(i.nombre)} (${esc(i.unidad)})${insEnTienda(i, t) ? '' : ' · no se usa aquí'}`;
   const optsIns = todosAct.map(i => `<option value="${i.id}">${etqIns(i)}</option>`).join('');
+  if (INV.sub === 'despachar') return pintarDespachar(ic, t, activos);
   if (INV.sub === 'existencias') {
     const valor = r2(activos.reduce((a, i) => a + Math.max(stockDe(i, t), 0) * i.costo_usd, 0));
     const estadoDe = i => { const s = stockDe(i, t); return s <= 0 ? 'agotado' : s <= i.minimo ? 'poragotarse' : 'bien'; };
@@ -5580,6 +5615,16 @@ function presupuestoCero(tienda, linea, mes, despues) {
     if (DEMO) { const f = presupuestoDemo(mes.slice(0, 7), tienda).filas.find(x => x.linea === linea); if (f) { f.presupuesto = 0; f.nota = 'Solo este mes: no se paga (POS)'; } guardarDemo(); }
     else await rpc('pos_presupuesto_cero', { p_clave: A.clave, p_tienda: tienda, p_linea: linea, p_mes: mes.slice(0, 7) + '-01' });
     toast('Listo: ese mes queda en $0'); (despues || (() => DEMO ? pintarAdmProveedores() : refrescarAdmin()))();
+  } catch (z) { toast(z.message, true); } })();
+}
+
+// 01/12/2026 (dueño): lo pagado quedó por debajo del presupuesto y la diferencia NO se va a pagar → el presupuesto de ese mes queda en lo pagado
+function presupuestoCerrar(tienda, linea, mes, pagado, presu, despues) {
+  if (!confirm(`"${linea}" (${nombreMes(mes.slice(0, 7))}): presupuesto ${usd(presu)}, pagado ${usd(pagado)}.\n\n¿La diferencia de ${usd(r2(presu - pagado))} NO se paga?\nEl presupuesto de ese mes queda en ${usd(pagado)} (aquí y en el balance) y deja de salir por pagar. Los meses siguientes no cambian.`)) return;
+  (async () => { try {
+    if (DEMO) { const f = presupuestoDemo(mes.slice(0, 7), tienda).filas.find(x => x.linea === linea); if (f) { f.presupuesto = pagado; f.nota = 'Solo este mes: cerrado con lo pagado (POS)'; } guardarDemo(); }
+    else await rpc('pos_presupuesto_ajustar', { p_clave: A.clave, p_tienda: tienda, p_linea: linea, p_mes: mes.slice(0, 7) + '-01', p_monto: pagado });
+    toast('Listo: quedó cerrado con lo pagado'); (despues || (() => DEMO ? pintarAdmProveedores() : refrescarAdmin()))();
   } catch (z) { toast(z.message, true); } })();
 }
 
@@ -6499,7 +6544,7 @@ function pintarPlanPagos(cont) {
       return `<section class="graf plan-dia ${k === 'vencido' ? 'urgente' : ''}"><h4>${k === 'vencido' ? '⚠️ Vencido: pagar ya' : 'Vence el ' + fechaLarga(k) + (k === d.hoy ? ' (hoy)' : '')} <span class="ayuda">· ${usd(tot(xs))}</span></h4>
       <table class="tabla-simple num"><thead><tr><th>Prioridad</th>${k === 'vencido' ? '<th>Venció</th>' : ''}<th>Tienda</th><th>Qué se paga</th><th>A quién</th><th>Tipo</th><th class="der">Por pagar</th><th></th></tr></thead><tbody>
       ${xs.map(x => { const [pr, cl] = prioridadPago(x, d.hoy); return `<tr><td><span class="badge ${cl}">${pr}</span></td>${k === 'vencido' ? `<td>${fechaCorta(x.vence)}</td>` : ''}<td>${esc(x.tienda)}</td><td>${esc(x.concepto)}</td>
-        <td>${esc(x.beneficiario || '')}</td><td>${esc(x.clase)}</td><td class="der">${usd(x.saldo)}</td><td class="acciones">${puede('gastos') ? `<button class="link" data-plp="${d.filas.indexOf(x)}">💵 Pagar</button>` : ''}${x.tipo === 'presupuesto' && puede('gastos') ? `<button class="link" data-plc="${d.filas.indexOf(x)}" title="Queda en $0 solo ese mes">No se paga</button>` : ''}</td></tr>`; }).join('')}</tbody></table></section>`; }).join('')
+        <td>${esc(x.beneficiario || '')}</td><td>${esc(x.clase)}</td><td class="der">${usd(x.saldo)}</td><td class="acciones">${puede('gastos') ? `<button class="link" data-plp="${d.filas.indexOf(x)}">💵 Pagar</button>` : ''}${x.tipo === 'presupuesto' && !x.cuota && puede('gastos') && x.monto - x.saldo > 0.009 ? `<button class="link" data-plcc="${d.filas.indexOf(x)}" title="La diferencia no se paga: el mes queda en lo pagado">✔ Cerrar con lo pagado (${usd(r2(x.monto - x.saldo))})</button>` : ''}${x.tipo === 'presupuesto' && puede('gastos') ? `<button class="link" data-plc="${d.filas.indexOf(x)}" title="Queda en $0 solo ese mes">No se paga</button>` : ''}</td></tr>`; }).join('')}</tbody></table></section>`; }).join('')
       || '<p class="vacio">No hay nada por pagar en este período. 🎉</p>'}`;
   $('pl-rango').onchange = e => { PROV.rango = e.target.value; DEMO ? pintarAdmProveedores() : refrescarAdmin(); };
   if ($('pl-hasta')) $('pl-hasta').onchange = e => { PROV.hasta = e.target.value; DEMO ? pintarAdmProveedores() : refrescarAdmin(); };
@@ -6509,6 +6554,7 @@ function pintarPlanPagos(cont) {
     if (x.tipo === 'factura') { const f = DX.facturas.find(z => z.id === x.id) || { id: x.id, numero: (x.concepto || '').replace(/^Factura /, ''), tienda_id: x.tienda_id, proveedor_id: null, monto_usd: x.saldo, abonos: [] }; return pagarFactura(f, despuesPlan); }
     if (x.tipo === 'gasto') { const c = (DX.cxp || []).find(z => z.id === x.id) || { id: x.id, concepto: x.concepto, beneficiario: x.beneficiario, tienda_id: x.tienda_id, monto_usd: x.saldo, pagado_usd: 0 }; return pagarCxp(c, despuesPlan); }
     pagarPresupuesto(x.tienda_id, x.linea || x.concepto, x.mes || (x.vence || hoyVE()).slice(0, 7) + '-01', x.saldo, despuesPlan); });
+  cont.querySelectorAll('[data-plcc]').forEach(b => b.onclick = () => { const x = d.filas[Number(b.dataset.plcc)]; presupuestoCerrar(x.tienda_id, x.linea || x.concepto, x.mes || (x.vence || hoyVE()).slice(0, 7) + '-01', r2(x.monto - x.saldo), x.monto, despuesPlan); });
   cont.querySelectorAll('[data-plc]').forEach(b => b.onclick = () => { const x = d.filas[Number(b.dataset.plc)]; presupuestoCero(x.tienda_id, x.linea || x.concepto, x.mes || (x.vence || hoyVE()).slice(0, 7) + '-01', despuesPlan); });
   $('pl-wa').onclick = () => copiarTexto(textoPlan(d));
   $('pl-xls').onclick = () => copiarTexto(['Prioridad\tVence\tTienda\tQué se paga\tA quién\tTipo\tPor pagar',
@@ -6602,13 +6648,14 @@ function pintarPresupuesto(cont) {
       ${filas.map((f, i) => `<tr class="${f.seccion === 'costo_ventas' ? 'apagado' : ''}"><td>${esc(f.linea)}${f.nota ? `<br><span class="ayuda">${esc(f.nota)}</span>` : ''}</td><td>${SECCIONES_BAL[f.seccion] || ''}</td>
         <td class="der">${f.presupuesto ? usd(f.presupuesto) : '—'}</td><td>${f.fecha_tope ? fechaCorta(f.fecha_tope) : '—'}</td><td class="der">${f.pagado ? usd(f.pagado) : '—'}</td>
         <td class="der">${presFalta(f) ? `<b>${usd(presFalta(f))}</b>` : '—'}</td><td>${f.seccion === 'costo_ventas' ? '<span class="ayuda">va por facturas</span>' : estadoPres(f, hoy)}</td>
-        <td class="acciones">${f.seccion !== 'costo_ventas' && presFalta(f) > 0.009 && puede('gastos') ? `<button class="link" data-ppag="${i}">💵 Pagar</button><button class="link" data-pcero="${i}" title="Este mes no se paga: queda en $0 solo este mes">No se paga este mes</button>` : ''}${(f.pagos || []).length ? `<button class="link" data-pp="${i}">Pagos (${f.pagos.length})</button>` : ''}</td></tr>`).join('')}
+        <td class="acciones">${f.seccion !== 'costo_ventas' && presFalta(f) > 0.009 && puede('gastos') ? `<button class="link" data-ppag="${i}">💵 Pagar</button>${num(f.pagado) > 0 ? `<button class="link" data-pcerr="${i}" title="La diferencia no se paga: el mes queda en lo pagado">✔ Cerrar con lo pagado</button>` : ''}<button class="link" data-pcero="${i}" title="Este mes no se paga: queda en $0 solo este mes">No se paga este mes</button>` : ''}${(f.pagos || []).length ? `<button class="link" data-pp="${i}">Pagos (${f.pagos.length})</button>` : ''}</td></tr>`).join('')}
       <tr class="total"><td colspan="2">Total (sin mercancía)</td><td class="der">${usd(tot('presupuesto'))}</td><td></td><td class="der">${usd(tot('pagado'))}</td><td class="der">${usd(tot('falta'))}</td><td colspan="2"></td></tr></tbody></table>
       <p class="ayuda">La mercancía (materia prima y desechables) no se planifica aquí: va por las facturas de proveedores.</p>`
       : `<p class="vacio">Todavía no hay presupuesto de ${nombreMes(mes)} para ${esc(S.tienda.nombre)} en el balance. Llénalo en el balance → Presupuestos (monto y fecha tope de cada línea) y en máximo 30 minutos aparece aquí.</p>`}`;
   const tP = DEMO ? S.tienda.id : (P.tienda_id || S.tienda.id), mesP = mes + '-01';
   cont.querySelectorAll('[data-ppag]').forEach(b => b.onclick = () => { const f = filas[Number(b.dataset.ppag)]; pagarPresupuesto(tP, f.linea, mesP, presFalta(f)); });
   cont.querySelectorAll('[data-pcero]').forEach(b => b.onclick = () => { const f = filas[Number(b.dataset.pcero)]; presupuestoCero(tP, f.linea, mesP); });
+  cont.querySelectorAll('[data-pcerr]').forEach(b => b.onclick = () => { const f = filas[Number(b.dataset.pcerr)]; presupuestoCerrar(tP, f.linea, mesP, r2(num(f.pagado)), r2(num(f.presupuesto))); });
   cont.querySelectorAll('[data-pp]').forEach(b => b.onclick = () => { const f = filas[Number(b.dataset.pp)];
     const r = abrirModal(`<div class="modal-cab"><h3 class="titulo">${esc(f.linea)}</h3><p>${esc(S.tienda.nombre)} · ${nombreMes(mes)}</p></div><div class="modal-cuerpo">
       <table class="tabla-simple num"><thead><tr><th>Fecha</th><th>Cómo</th><th>A quién / referencia</th><th class="der">Monto</th><th></th></tr></thead><tbody>
@@ -6898,7 +6945,7 @@ const TAB_PERM = { panel: ['panel'], productos: ['productos'], opciones: ['opcio
   cierres: ['cierres'], proveedores: ['gastos'], compras: ['inv_pedidos', 'compras_aprobar', 'solpe'], clientes: ['clientes'], reportes: ['reportes'], evaluacion: ['evaluacion'],
   cajas: ['cajas'], nomina: ['nomina', 'bonos', 'postulaciones'] };
 const puedeTab = tab => !TAB_PERM[tab] || TAB_PERM[tab].some(puede);
-const INV_PERM = { existencias: 'inventario', movs: 'inventario', recibir: 'inv_recibir', produccion: 'inv_produccion', merma: 'inv_mermas',
+const INV_PERM = { existencias: 'inventario', movs: 'inventario', recibir: 'inv_recibir', despachar: 'inv_recibir', produccion: 'inv_produccion', merma: 'inv_mermas',
   conteo: 'inv_conteo', recetas: 'inventario', bloqueos: 'inventario' };
 const reemDe = pz => pz.clave[0] === 'o' ? (DX.reemplazos || []).find(x => x.opcion_id === Number(pz.clave.slice(1))) : null;
 const nomIns = id => DX.insumos.find(i => i.id === id)?.nombre || ('Insumo ' + id);
