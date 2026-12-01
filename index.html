@@ -4216,7 +4216,7 @@ function sembrarHistoriaReal() {
 function usuarioDemo() { return DX.usuarios.find(u => u.id === DX.usuarioActual && u.activo) || DX.usuarios.find(u => u.rol === 'dueno'); }
 function perfilDemo() { const u = usuarioDemo(); return { nombre: u.nombre + ' ' + u.apellido, rol: u.rol }; }
 function tiendasDemo() { const u = usuarioDemo(); return DEMO_DATA.tiendas.filter(t => u.rol === 'dueno' || u.tiendas.includes(t.id)); }
-const ROLES = { dueno: 'Dueño', encargada: 'Líder', cajera: 'Cajero', gerente: 'Gerente', produccion: 'Producción', nomina: 'Gestión gente', mercadeo: 'Mercadeo', contadora: 'Contadora' };
+const ROLES = { dueno: 'Dueño', socio_tienda: 'Socio de tienda', socio_fabrica: 'Socio de fábrica', encargada: 'Líder', cajera: 'Cajero', gerente: 'Gerente', produccion: 'Producción', nomina: 'Gestión gente', mercadeo: 'Mercadeo', contadora: 'Contadora' };
 function pintarPildoraDemo() {
   if (!DEMO) return;
   let p = $('pildora-demo');
@@ -6888,7 +6888,7 @@ function pintarUsuariosPersonas(cont) {
   cont.innerHTML = `<div class="adm-barra"><p>Cada persona entra con su usuario y contraseña. Un usuario desactivado ya no puede entrar, pero sus ventas y cierres quedan guardados.</p><span class="espacio"></span><button class="btn btn-primario" id="us-nuevo">+ Usuario</button></div>
     <table class="tabla-simple"><thead><tr><th>Nombre</th><th>Usuario</th><th>Rol</th><th>Tiendas</th><th>Estado</th><th></th></tr></thead><tbody>
     ${DX.usuarios.map(u => `<tr class="${u.activo ? '' : 'anulada'}"><td>${esc(u.nombre + ' ' + u.apellido)}</td><td class="num">${esc(u.usuario)}</td><td>${ROLES[u.rol]}</td>
-      <td>${u.rol === 'dueno' ? 'Todas' : esc(u.tiendas.map(tiendaNombre).join(', '))}</td><td>${u.activo ? '<span class="badge ok">Activo</span>' : '<span class="badge">Desactivado</span>'}</td>
+      <td>${['dueno', 'socio_tienda', 'socio_fabrica'].includes(u.rol) ? 'Todas' : esc(u.tiendas.map(tiendaNombre).join(', '))}</td><td>${u.activo ? '<span class="badge ok">Activo</span>' : '<span class="badge">Desactivado</span>'}</td>
       <td>${u.rol === 'dueno' ? '' : `<button class="link" data-e="${esc(u.id)}">Editar</button>`}</td></tr>
 `).join('')}</tbody></table>
     <p class="ayuda">Lo que puede hacer cada persona depende de su ROL: se cambia en ☑️ Funciones por rol (21/11/2026: ya no hay funciones por persona).</p>`;
@@ -6900,7 +6900,8 @@ function pintarUsuariosPersonas(cont) {
       <label class="campo"><span>Rol *</span><select id="us-rol" class="sel">${[['cajera', 'Cajero: vende, abre y cierra su caja'], ['encargada', 'Líder: lleva la tienda (inventario, compras, cierres, equipo)'],
         ['gerente', 'Gerente: todo lo de las tiendas que le asignes, y aprueba pedidos'], ['produccion', 'Producción: inventario y producción'],
         ['nomina', 'Gestión gente: nómina, bonos y postulaciones (no necesita tienda)'], ['mercadeo', 'Mercadeo: solicitudes de pago (no necesita tienda)'],
-        ['contadora', 'Contadora: ve gastos, pagos, cierres y reportes de las tiendas que marques (nunca vende)']]
+        ['contadora', 'Contadora: ve gastos, pagos, cierres y reportes de las tiendas que marques (nunca vende)'],
+        ['socio_tienda', 'Socio de tienda: igual que el dueño (ve y toca todo, todas las tiendas)'], ['socio_fabrica', 'Socio de fábrica: igual que el dueño (ve y toca todo, todas las tiendas)']]
         .map(([k, n]) => `<option value="${k}" ${u?.rol === k ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
       <div class="campo"><span>Tiendas *</span><div class="opciones">${(DEMO ? DEMO_DATA.tiendas : S.tiendas).map(t => `<label class="op"><input type="checkbox" class="us-t" value="${t.id}" ${u?.tiendas.includes(t.id) || (!u && t.id === S.tienda.id) ? 'checked' : ''}> ${esc(t.nombre)}</label>`).join('')}
         ${(S.tiendasSinCaja || []).map(t => `<label class="op"><input type="checkbox" class="us-t" value="${t.id}" ${u?.tiendas.includes(t.id) ? 'checked' : ''}> 🏭 ${esc(t.nombre)}</label>`).join('')}</div>
@@ -6918,7 +6919,7 @@ function pintarUsuariosPersonas(cont) {
       if (!u && !/^[a-z0-9._-]{3,30}$/.test(usuario)) return err('El usuario solo puede tener letras, números y punto (3 a 30)');
       if (!u && DX.usuarios.some(x => x.usuario === usuario)) return err('Ese usuario ya existe');
       if ((!u || clave) && clave.length < 6) return err('La contraseña debe tener al menos 6 caracteres');
-      if (!tiendas.length && !['nomina', 'mercadeo'].includes(r.querySelector('#us-rol').value)) return err('Elige al menos una tienda');
+      if (!tiendas.length && !['nomina', 'mercadeo', 'socio_tienda', 'socio_fabrica'].includes(r.querySelector('#us-rol').value)) return err('Elige al menos una tienda');
       if (!DEMO) return guardando(r.querySelector('.btn-primario'), async () => {
         await rpc('pos_admin_guardar_usuario', { p_clave: A.clave, p: { id: u?.id || null, nombre, apellido, usuario, clave: clave || null,
           rol: r.querySelector('#us-rol').value, tiendas, activo: u ? r.querySelector('#us-activo').checked : true } });
