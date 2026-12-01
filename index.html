@@ -1810,10 +1810,17 @@ function pintarCaja() {
       </div>
       <datalist id="lista-nombres">${[...new Set(previos.map(x => x[0]))].map(n => `<option value="${esc(n)}">`).join('')}</datalist>
       <datalist id="lista-apellidos">${[...new Set(previos.map(x => x[1]))].map(n => `<option value="${esc(n)}">`).join('')}</datalist></div>
+    <div id="ab-debe" class="ayuda" style="margin:6px 0"></div>
     <div class="conteos">${htmlConteo('usd', 'Fondo en dólares')}${htmlConteo('ves', 'Fondo en bolívares')}</div>
     <button class="btn btn-primario btn-ancho" id="ab-ok" style="margin-top:14px">Abrir caja</button>
+    <button type="button" class="btn btn-sec btn-ancho" id="ab-entrega" style="margin-top:8px">💵 Registrar entrega de dinero al dueño</button>
   </form>`;
   activarConteo($('capa-caja'));
+  // 30/11/2026 (dueño): el fondo debe ser lo que quedó al cerrar menos lo que se entregó al dueño
+  let debe = null;
+  dineroTienda().then(d => { debe = d; if (!d || !d.ultimo_cierre || !$('ab-debe')) return;
+    $('ab-debe').innerHTML = `💰 En la tienda debe haber <b>${usd(d.debe_usd)}</b> y <b>${ves(d.debe_ves)}</b> en efectivo (cierre de la caja #${esc(d.ultimo_cierre.numero)}: ${usd(d.ultimo_cierre.usd)} y ${ves(d.ultimo_cierre.ves)}${d.entregas_usd || d.entregas_ves ? `, menos entregas al dueño ${usd(d.entregas_usd)} y ${ves(d.entregas_ves)}` : ''}). Abre con TODO el efectivo que hay.`; }).catch(() => {});
+  $('ab-entrega').onclick = () => abrirEntregaDinero(() => pintarCaja());
   $('f-abrir-caja').onsubmit = async e => {
     e.preventDefault();
     const btn = $('ab-ok'); btn.disabled = true;
@@ -1825,7 +1832,12 @@ function pintarCaja() {
       const cajero = nombre + ' ' + apellido;
       const [u, b] = [...$('capa-caja').querySelectorAll('.conteo')].map(leerConteo);
       if (!u.ok || !b.ok) throw new Error('Revisa las cantidades marcadas en rojo (los billetes van en números enteros)');
-      if (!confirm(`¿Abrir la caja con ${usd(u.total)} y ${ves(b.total)}? Responsable: ${cajero}`)) { btn.disabled = false; return; }
+      let aviso = '';
+      if (debe && debe.ultimo_cierre) {
+        const du = r2(u.total - debe.debe_usd), dv = r2(b.total - debe.debe_ves);
+        if (Math.abs(du) > 0.009 || Math.abs(dv) > 0.009) aviso = `\n\n⚠ OJO: debía haber ${usd(debe.debe_usd)} y ${ves(debe.debe_ves)}. Diferencia: ${du > 0 ? '+' : ''}${usd(du)} y ${dv > 0 ? '+' : ''}${ves(dv)}. Si alguien se llevó dinero, registra primero la entrega al dueño. Esta diferencia queda en el reporte "Dinero en la tienda".`;
+      }
+      if (!confirm(`¿Abrir la caja con ${usd(u.total)} y ${ves(b.total)}? Responsable: ${cajero}${aviso}`)) { btn.disabled = false; return; }
       S.turno = await apiCaja.abrir(S.tienda.id, nombre, apellido, { usd: u.conteo, ves: b.conteo });
       const clave = nombre + '~' + apellido;
       guardar('pos_cajeros2', [clave, ...previos.map(x => x.join('~')).filter(n => n !== clave)].slice(0, 15).join('|'));
@@ -1833,6 +1845,53 @@ function pintarCaja() {
     } catch (err) { $('ab-error').textContent = err.message; $('ab-error').classList.remove('oculto'); btn.disabled = false; }
   };
   setTimeout(() => $('ab-nombre') && $('ab-nombre').focus(), 50);
+}
+
+/* --- dinero en la tienda y entregas al dueño (etapa 50) --- */
+async function dineroTienda(tid = S.tienda.id) {
+  if (!DEMO) return rpc('pos_dinero_tienda', { p_tienda: tid });
+  const cer = DEMO_TURNOS.filter(t => t.tienda_id === tid && t.estado === 'cerrado').sort((a, b) => a.cerrado_en < b.cerrado_en ? -1 : 1);
+  const efe = t => { const dcl = t?.declarado || {}; let u = 0, v = 0; S.d.formas.filter(f => f.es_efectivo).forEach(f => { const x = num(dcl[f.id] || 0); if (f.moneda === 'USD') u += x; else v += x; }); return [r2(u), r2(v)]; };
+  const ul = cer.at(-1), ents = (DX.entregasDinero || []).filter(e => e.tienda_id === tid && !e.anulada);
+  const desde = ents.filter(e => !ul || e.fecha > ul.cerrado_en), eu = r2(desde.reduce((a, e) => a + e.usd, 0)), ev = r2(desde.reduce((a, e) => a + e.ves, 0));
+  const [uu, uv] = efe(ul);
+  const cadena = DEMO_TURNOS.filter(t => t.tienda_id === tid).sort((a, b) => a.abierto_en < b.abierto_en ? 1 : -1).slice(0, 40).map(t => {
+    const p = cer.filter(q => q.cerrado_en <= t.abierto_en).at(-1), [du, dv] = t.estado === 'cerrado' ? efe(t) : [null, null], [pu, pv] = p ? efe(p) : [null, null];
+    const ee = ents.filter(e => p && e.fecha > p.cerrado_en && e.fecha <= t.abierto_en);
+    return { numero: t.numero, abierto_en: t.abierto_en, cerrado_en: t.cerrado_en, estado: t.estado, fondo_usd: t.fondo_usd, fondo_ves: t.fondo_ves, decl_usd: du, decl_ves: dv,
+      prev_numero: p?.numero ?? null, prev_usd: pu, prev_ves: pv, ent_usd: r2(ee.reduce((a, e) => a + e.usd, 0)), ent_ves: r2(ee.reduce((a, e) => a + e.ves, 0)) }; });
+  return { ultimo_cierre: ul ? { numero: ul.numero, cerrado_en: ul.cerrado_en, usd: uu, ves: uv } : null, entregas_usd: eu, entregas_ves: ev, debe_usd: r2(uu - eu), debe_ves: r2(uv - ev),
+    cadena, entregas: (DX.entregasDinero || []).filter(e => e.tienda_id === tid).slice().reverse() };
+}
+function abrirEntregaDinero(despues) {
+  const r = abrirModal(`<form id="f-ent"><div class="modal-cab"><h3 class="titulo">💵 Entrega de dinero al dueño · ${esc(S.tienda.nombre)}</h3>
+      <p>Se registra cuando un dueño (o quien él mande) se lleva efectivo de la tienda con la caja CERRADA. Con la caja abierta se hace en <b>Salida de caja</b> → "Entrega de dinero al dueño".</p></div>
+    <div class="modal-cuerpo"><div id="en-error" class="mensaje-error oculto"></div><div id="en-debe" class="ayuda"></div>
+      <div class="dos-campos"><label class="campo"><span>Dólares entregados</span><input id="en-usd" class="txt" inputmode="decimal" placeholder="0"></label>
+      <label class="campo"><span>Bolívares entregados</span><input id="en-ves" class="txt" inputmode="decimal" placeholder="0"></label></div>
+      <label class="campo"><span>¿Quién lo recibió? *</span><input id="en-rec" class="txt" placeholder="Nombre y apellido"></label>
+      <label class="campo"><span>Nota</span><input id="en-nota" class="txt"></label></div>
+    <div class="modal-pie"><button type="button" class="btn btn-sec" id="en-no">Volver</button><span class="espacio"></span><button class="btn btn-primario">Registrar entrega</button></div></form>`, 520);
+  dineroTienda().then(d => { if (d?.ultimo_cierre) r.querySelector('#en-debe').innerHTML = `Ahora debe haber <b>${usd(d.debe_usd)}</b> y <b>${ves(d.debe_ves)}</b> en la tienda.`; }).catch(() => {});
+  r.querySelector('#en-no').onclick = () => { cerrarModal(); if (despues) despues(); };
+  r.querySelector('#f-ent').onsubmit = async e => {
+    e.preventDefault();
+    const err = m => { r.querySelector('#en-error').textContent = m; r.querySelector('#en-error').classList.remove('oculto'); };
+    const u = leerNum(r.querySelector('#en-usd').value) || 0, v = leerNum(r.querySelector('#en-ves').value) || 0, rec = limpiar(r.querySelector('#en-rec').value), nota = limpiar(r.querySelector('#en-nota').value);
+    if (u < 0 || v < 0 || u + v <= 0) return err('Escribe cuánto se entrega'); if (rec.length < 3) return err('Escribe quién recibió el dinero');
+    if (!confirm(`¿Registrar que ${rec} recibió ${usd(u)} y ${ves(v)}?`)) return;
+    try {
+      if (DEMO) { if (S.turno) throw new Error('Hay una caja abierta: regístralo en Salida de caja'); DX.entregasDinero = DX.entregasDinero || [];
+        DX.entregasDinero.push({ id: nid(), tienda_id: S.tienda.id, fecha: new Date().toISOString(), usd: r2(u), ves: r2(v), recibio: rec, nota, por: S.perfil.nombre }); guardarDemo(); }
+      else await rpc('pos_entrega_registrar', { p_tienda: S.tienda.id, p_usd: u, p_ves: v, p_recibio: rec, p_nota: nota || null });
+    } catch (x) { return err(x.message); }
+    $('impresion').innerHTML = `<div class="c g">CHOCOTENTACIÓN</div><div class="c">${esc(S.tienda.nombre)}</div><div class="c g">ENTREGA DE DINERO</div>
+      <div class="c">${esc(fechaHora(new Date().toISOString()))}</div><div class="sep"></div>
+      <div class="r g"><span>Dólares</span><span>$${fmt.format(u)}</span></div><div class="r g"><span>Bolívares</span><span>Bs. ${fmt.format(v)}</span></div>
+      <div>Recibió: ${esc(rec)}</div>${nota ? `<div>Nota: ${esc(nota)}</div>` : ''}<div>Entregó: ${esc(S.perfil.nombre)}</div>
+      <div style="margin-top:14px">Firma recibe: ____________________</div>`;
+    window.print(); toast('Entrega registrada'); cerrarModal(); if (despues) despues();
+  };
 }
 
 /* --- cierre ciego --- */
@@ -4472,7 +4531,7 @@ async function abrirSalida() {
       <div class="campo"><span>Sale de *</span><div class="opciones">${efect.map((f, i) => `<label class="op"><input type="radio" name="sa-forma" value="${f.id}" ${i === 0 ? 'checked' : ''}> ${esc(f.nombre)}</label>`).join('')}</div></div>
       <label class="campo"><span>Monto *</span><input id="sa-monto" class="txt num" inputmode="decimal" placeholder="0,00"></label>
       <label class="campo"><span>Motivo *</span><select id="sa-motivo" class="sel"><option value="">Elige el motivo…</option>
-        <option>Delivery</option><option>Compra de hielo</option><option>Compra menor de insumos</option><option>Adelanto a empleado</option><option>Pago a proveedor</option><option>Otro</option></select></label>
+        <option>Delivery</option><option>Compra de hielo</option><option>Compra menor de insumos</option><option>Adelanto a empleado</option><option>Pago a proveedor</option><option>Entrega de dinero al dueño</option><option>Otro</option></select></label>
       <label class="campo"><span>Detalle</span><input id="sa-detalle" class="txt" placeholder="A quién se le pagó o qué se compró"></label>
       ${partidas.length ? `<label class="campo"><span>Partida del balance</span><select id="sa-partida" class="sel"><option value="">No va al balance (no sé / no aplica)</option>${opcionesTipos(null)}</select>
         <small class="ayuda">Ej.: si compraste aceite en efectivo → Materia prima. Si eliges una, la salida se manda sola al balance.</small></label>` : ''}
@@ -4493,6 +4552,7 @@ async function abrirSalida() {
     if (!motivo) return err('Elige el motivo');
     if (motivo === 'Otro' && detalle.length < 4) return err('Explica la salida en el detalle');
     if (autorizo.length < 3) return err('Escribe quién autorizó la salida');
+    if (motivo === 'Entrega de dinero al dueño' && selP) selP.value = '';
     const s = { id: nid(), tienda_id: S.tienda.id, turno_id: S.turno.id, fecha: new Date().toISOString(), forma_pago_id: fid, moneda: f.moneda,
                 monto: r2(monto), motivo, detalle, autorizo, cajero: S.turno.cajero, tipo_gasto_id: selP?.value || null };
     if (DEMO) { DX.salidas.push(s); guardarDemo(); }
@@ -6977,11 +7037,43 @@ function pintarReporteGeneral(cont, tipos) {
   };
 }
 
+// 30/11/2026 (dueño): cadena del efectivo: lo que quedó al cerrar − entregas al dueño = con lo que debía abrir la siguiente caja
+async function pintarReporteDinero(cont, tipos) {
+  cont.innerHTML = '<p class="ayuda">Cargando…</p>';
+  let d; try { d = await dineroTienda(); } catch (e) { cont.innerHTML = `<p class="mensaje-error">${esc(e.message)}</p>`; return; }
+  const m = (x, mon) => x == null ? '—' : (mon === 'USD' ? usd(x) : ves(x));
+  const filas = d.cadena.map(c => { const du = c.prev_usd == null ? null : r2(num(c.fondo_usd) - (num(c.prev_usd) - num(c.ent_usd))), dv = c.prev_ves == null ? null : r2(num(c.fondo_ves) - (num(c.prev_ves) - num(c.ent_ves)));
+    return { ...c, du, dv, mal: (du != null && Math.abs(du) > 0.009) || (dv != null && Math.abs(dv) > 0.009) }; });
+  cont.innerHTML = `<div class="adm-barra"><select id="rp-tipo" class="sel">${tipos.map(([k, n]) => `<option value="${k}" ${REP.tipo === k ? 'selected' : ''}>${n}</option>`).join('')}</select>
+      <span class="espacio"></span>${S.turno ? '' : '<button class="btn btn-sec" id="rd-ent">💵 Registrar entrega al dueño</button>'}<button class="btn btn-primario" id="rp-copiar">Copiar para Excel</button></div>
+    <div class="kpis"><div class="kpi"><small>Debe haber ahora en ${esc(S.tienda.nombre)}</small><b>${usd(d.debe_usd)} · ${ves(d.debe_ves)}</b><small>${d.ultimo_cierre ? `cierre #${esc(d.ultimo_cierre.numero)} menos entregas` : 'sin cierres'}</small></div></div>
+    <p class="ayuda">Cada caja debe ABRIR con el efectivo que se declaró al cerrar la anterior, menos lo que se le entregó al dueño en el medio. La columna <b>Diferencia</b> en rojo = abrieron con más o con menos de lo que debía haber. Las entregas con la caja abierta van como Salida de caja ("Entrega de dinero al dueño") y salen en el cuadre de esa caja.</p>
+    <table class="tabla-simple num"><thead><tr><th>Caja</th><th>Abrió</th><th class="der">Quedó al cerrar la anterior</th><th class="der">Entregado al dueño</th><th class="der">Debía abrir con</th><th class="der">Abrió con</th><th class="der">Diferencia</th><th class="der">Declaró al cerrar</th></tr></thead><tbody>
+      ${filas.map(c => `<tr><td>#${esc(c.numero)}</td><td>${esc(fechaHora(c.abierto_en))}</td>
+        <td class="der">${c.prev_numero == null ? '—' : m(c.prev_usd, 'USD') + '<br>' + m(c.prev_ves)}</td>
+        <td class="der">${num(c.ent_usd) || num(c.ent_ves) ? m(c.ent_usd, 'USD') + '<br>' + m(c.ent_ves) : '—'}</td>
+        <td class="der">${c.prev_numero == null ? '—' : m(r2(num(c.prev_usd) - num(c.ent_usd)), 'USD') + '<br>' + m(r2(num(c.prev_ves) - num(c.ent_ves)))}</td>
+        <td class="der">${m(num(c.fondo_usd), 'USD')}<br>${m(num(c.fondo_ves))}</td>
+        <td class="der ${c.mal ? 'rojo' : ''}">${c.du == null ? '—' : m(c.du, 'USD') + '<br>' + m(c.dv)}</td>
+        <td class="der">${c.estado === 'cerrado' ? m(c.decl_usd, 'USD') + '<br>' + m(c.decl_ves) : 'abierta'}</td></tr>`).join('') || '<tr><td colspan="8" class="vacio">Sin cajas.</td></tr>'}</tbody></table>
+    <h4 style="margin-top:18px">Entregas al dueño (caja cerrada)</h4>
+    <table class="tabla-simple num"><thead><tr><th>Fecha</th><th class="der">Dólares</th><th class="der">Bolívares</th><th>Recibió</th><th>Registró</th><th>Nota</th><th></th></tr></thead><tbody>
+      ${d.entregas.map(e => `<tr class="${e.anulada ? 'anulada' : ''}"><td>${esc(fechaHora(e.fecha))}</td><td class="der">${usd(num(e.usd))}</td><td class="der">${ves(num(e.ves))}</td><td>${esc(e.recibio)}</td><td>${esc(e.por || '')}</td><td>${esc(e.nota || '')}</td>
+        <td>${e.anulada ? '<span class="badge mal">Anulada</span>' : ['dueno', 'gerente'].includes(S.perfil.rol) && !DEMO ? `<button class="link rojo" data-anent="${e.id}">Anular</button>` : ''}</td></tr>`).join('') || '<tr><td colspan="7" class="vacio">Todavía no hay entregas registradas.</td></tr>'}</tbody></table>`;
+  $('rp-tipo').onchange = e => { REP.tipo = e.target.value; pintarAdmReportes(); };
+  if ($('rd-ent')) $('rd-ent').onclick = () => abrirEntregaDinero(() => pintarAdmReportes());
+  cont.querySelectorAll('[data-anent]').forEach(b => b.onclick = async () => { if (!confirm('¿Anular esta entrega?')) return;
+    try { await rpc('pos_entrega_anular', { p_id: Number(b.dataset.anent) }); pintarAdmReportes(); } catch (e) { toast(e.message, true); } });
+  $('rp-copiar').onclick = () => copiarTexto(tsv(['Caja', 'Abrió', 'Quedó $', 'Quedó Bs.', 'Entregado $', 'Entregado Bs.', 'Abrió con $', 'Abrió con Bs.', 'Diferencia $', 'Diferencia Bs.', 'Declaró $', 'Declaró Bs.'],
+    filas.map(c => ['#' + c.numero, fechaHora(c.abierto_en), numXls(num(c.prev_usd)), numXls(num(c.prev_ves)), numXls(num(c.ent_usd)), numXls(num(c.ent_ves)), numXls(num(c.fondo_usd)), numXls(num(c.fondo_ves)), c.du == null ? '' : numXls(c.du), c.dv == null ? '' : numXls(c.dv), c.estado === 'cerrado' ? numXls(num(c.decl_usd)) : '', c.estado === 'cerrado' ? numXls(num(c.decl_ves)) : ''])));
+}
+
 function pintarAdmReportes() {
   const cont = $('adm-contenido'), t = S.tienda.id;
   REP.desde = REP.desde || hoyVE().slice(0, 8) + '01'; REP.hasta = REP.hasta || hoyVE();
-  const tipos = [['general', 'Reporte general de ventas'], ['libro', 'Libro de ventas (por día)'], ['productos', 'Ventas por producto'], ['facturas_prod', 'Facturas de un producto (para cobrar)'], ['cierres', 'Cierres de caja'], ['anulaciones', 'Anulaciones'], ['salidas', 'Salidas de caja'], ['mermas', 'Mermas y ajustes de inventario'], ['entradas', 'Entradas de mercancía']];
+  const tipos = [['general', 'Reporte general de ventas'], ['libro', 'Libro de ventas (por día)'], ['productos', 'Ventas por producto'], ['facturas_prod', 'Facturas de un producto (para cobrar)'], ['dinero', 'Dinero en la tienda y entregas al dueño'], ['cierres', 'Cierres de caja'], ['anulaciones', 'Anulaciones'], ['salidas', 'Salidas de caja'], ['mermas', 'Mermas y ajustes de inventario'], ['entradas', 'Entradas de mercancía']];
   if (REP.tipo === 'general') return pintarReporteGeneral(cont, tipos);
+  if (REP.tipo === 'dinero') return pintarReporteDinero(cont, tipos);
   let cab = [], filas = [], tot = null;
   const enRango = f => diaVE(f) >= REP.desde && diaVE(f) <= REP.hasta;
   if (REP.tipo === 'libro') {
