@@ -1033,25 +1033,27 @@ function pedirDesbloqueo(tipo, id, despues, varId) {
   let faltan = tipo === 'producto' ? (varId ? BLQ.varF.get(varId) : vars.flatMap(v => BLQ.varF.get(v.id) || [])) : (BLQ.opF.get(id) || []);
   faltan = [...new Map((faltan || []).map(f => [f.insumo, f])).values()];
   const raiz = $('modal-raiz2');
+  const puedeDesbl = DEMO || ['dueno', 'gerente'].includes(S.perfil?.rol);
   raiz.innerHTML = `<div class="fondo"><div class="modal" style="width:min(480px,100%)">
     <div class="modal-cab"><h3 class="titulo">🚫 ${esc(nombre || '')}: sin stock</h3>
       <p>No se puede vender porque en el inventario de ${esc(S.tienda.nombre)} falta:</p></div>
     <div class="modal-cuerpo"><ul class="lista-faltan">${faltan.map(lineaFalta).join('') || '<li>Lo que lleva su receta</li>'}</ul>
-      <p class="ayuda">Si sí lo tienen en la tienda, cárguenlo en Inventario (Recibir mercancía o Conteo físico). Para venderlo ya, la líder lo desbloquea: queda desbloqueado hasta que vuelva a haber existencia.</p>
-      ${sinClaveYo() ? '' : '<label class="campo"><span>Clave de administrador (la escribe la líder)</span><input type="password" id="db-clave" autocomplete="off"></label>'}
-      <label class="campo"><span>Motivo (opcional)</span><input id="db-motivo" placeholder="Ej.: llegó la mercancía y no la han cargado"></label>
+      <p class="ayuda">Si sí lo tienen en la tienda, cárguenlo en Inventario (Recibir mercancía o Conteo físico) y se desbloquea solo.${puedeDesbl ? ' Tú puedes desbloquearlo: queda así hasta que vuelva a haber existencia.' : ' Solo el dueño o la gerente pueden desbloquearlo.'}</p>
+      ${puedeDesbl ? '<label class="campo"><span>Motivo *</span><input id="db-motivo" placeholder="Ej.: llegó la mercancía y no la han cargado"></label>' : ''}
       <div id="db-error" class="mensaje-error oculto"></div></div>
-    <div class="modal-pie"><button class="btn btn-sec" id="db-no">Cerrar</button><span class="espacio"></span><button class="btn btn-primario" id="db-si">🔓 Desbloquear</button></div></div></div>`;
+    <div class="modal-pie"><button class="btn btn-sec" id="db-no">Cerrar</button><span class="espacio"></span>${puedeDesbl ? '<button class="btn btn-primario" id="db-si">🔓 Desbloquear</button>' : ''}</div></div></div>`;
   const cerrar = () => { raiz.innerHTML = ''; };
   $('db-no').onclick = cerrar;
   raiz.querySelector('.fondo').onclick = e => { if (e.target.classList.contains('fondo')) cerrar(); };
-  ($('db-clave') || $('db-motivo')).focus();
+  if (!puedeDesbl) return;
+  $('db-motivo').focus();
   $('db-si').onclick = async () => {
+    if (limpiar($('db-motivo').value).length < 3) { $('db-error').textContent = 'Escribe el motivo'; $('db-error').classList.remove('oculto'); return; }
     const btn = $('db-si'); btn.disabled = true; $('db-error').classList.add('oculto');
     try {
       const motivo = limpiar($('db-motivo').value);
       if (DEMO) {
-        if (!sinClaveYo() && $('db-clave').value !== '123456') throw new Error('Clave de administrador incorrecta');
+        // demo: sin clave
         DX.desbloqueos = DX.desbloqueos || [];
         DX.desbloqueos.push({ id: nid(), tienda_id: S.tienda.id, producto_id: tipo === 'producto' ? id : null, opcion_id: tipo === 'opcion' ? id : null, nombre, motivo, por: S.perfil.nombre, en: new Date().toISOString() });
         guardarDemo(); await cargarBloqueos();
