@@ -7028,7 +7028,7 @@ function pintarTasa() {
 $('chip-tasa').addEventListener('click', () => {
   if (DEMO || S.perfil?.rol !== 'dueno') return;
   const hoyF = new Date(Date.now() - 4 * 3600e3), dow = hoyF.getUTCDay();
-  const sug = new Date(hoyF.getTime() + (dow === 5 ? 3 : dow === 6 ? 2 : dow === 0 ? 1 : 0) * 86400e3).toISOString().slice(0, 10);
+  const sug = new Date(hoyF.getTime() + (dow === 6 ? 2 : dow === 0 ? 1 : 0) * 86400e3).toISOString().slice(0, 10);
   const r = abrirModal(`<form id="f-tasa"><div class="modal-cab"><h3 class="titulo">Tasa BCV</h3>
       <p>Se carga sola del BCV. Viernes, sábado y domingo se vende con la tasa del lunes. Si la automática se atrasa, cárgala aquí a mano.</p></div>
     <div class="modal-cuerpo"><div id="tm-error" class="mensaje-error oculto"></div>
