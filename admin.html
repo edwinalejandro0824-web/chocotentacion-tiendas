@@ -780,10 +780,13 @@ const api = {
     if (error) throw error; return data && data[0];
   },
   async ventasHoy(tiendaId) {
-    if (DEMO) return r2(DEMO_VENTAS.filter(v => v.tienda_id === tiendaId && v.estado !== 'anulada' && diaVE(v.fecha) === hoyVE()).reduce((a, v) => a + v.total_usd, 0));
-    const { data, error } = await sb.rpc('pos_ventas_hoy', { p_tienda: tiendaId });
+    if (DEMO) { const vs = DEMO_VENTAS.filter(v => v.tienda_id === tiendaId && v.estado !== 'anulada' && diaVE(v.fecha) === hoyVE());
+      S.hoyVentas = vs.length; S.hoyClientes = new Set(vs.map(v => v.cliente_id || v.cliente_cedula || v.id)).size;
+      return r2(vs.reduce((a, v) => a + v.total_usd, 0)); }
+    const { data, error } = await sb.rpc('pos_ventas_hoy_resumen', { p_tienda: tiendaId });
     if (error) throw error;
-    return Number(data || 0);
+    S.hoyVentas = Number(data?.ventas || 0); S.hoyClientes = Number(data?.clientes || 0);
+    return Number(data?.total || 0);
   },
   async buscarCliente(cedula) {
     if (DEMO) return DEMO_CLIENTES.get(cedula) || null;
@@ -1506,7 +1509,7 @@ function ventaLista(v) {
   S.carrito = []; S.premioClave = null; limpiarCliente();
   cargarBloqueos().then(() => pintarProductos());
   pintarTicket();
-  S.ventasHoy += Number(v.total_usd);
+  S.ventasHoy += Number(v.total_usd); S.hoyVentas = (S.hoyVentas || 0) + 1;
   pintarMeta();
   prepararImpresion(v);
   const raiz = $('modal-raiz');
@@ -1568,6 +1571,8 @@ function prepararImpresion(v) {
 /* ---------- Barra superior ---------- */
 function pintarMeta() {
   const meta = Number(S.tienda.meta_diaria_usd || 0);
+  const n = Number(S.hoyVentas || 0), extra = ` · Promedio ${usd(n ? S.ventasHoy / n : 0)} · ${S.hoyClientes || 0} clientes`;
+
   if (meta > 0) {
     $('texto-meta').textContent = `Hoy ${usd(S.ventasHoy)} de ${usd(meta)}`;
     $('meta-barra').classList.remove('oculto');
@@ -1576,6 +1581,8 @@ function pintarMeta() {
     $('texto-meta').textContent = `Vendido hoy ${usd(S.ventasHoy)}`;
     $('meta-barra').classList.add('oculto');
   }
+  $('texto-meta').textContent += extra;
+  $('texto-meta').title = `${n} ventas hoy · ticket promedio = vendido ÷ ventas`;
 }
 
 /* ---------- Venta en modo demo (no se guarda) ---------- */
@@ -6463,14 +6470,14 @@ async function pintarSolpe(c) {
   const pend = D.solicitudes.filter(s => s.estado === 'pendiente');
   const tiposOpt = sel => { const g = {}; D.tipos.forEach(t => (g[t.seccion] = g[t.seccion] || []).push(t));
     return ORDEN_SECC.filter(s => g[s]).map(s => `<optgroup label="${SECCIONES_BAL[s]}">${g[s].map(t => `<option value="${t.id}" ${t.id === sel ? 'selected' : ''}>${esc(t.nombre)}</option>`).join('')}</optgroup>`).join(''); };
-  c.innerHTML = `<div class="adm-barra"><p>Para pagos <b>fuera de lo normal</b> (fuera de los gastos fijos y de la mercancía): se pide aquí con el monto y la fecha tope; ${dueno ? 'tú los apruebas y pasan solos al Plan de pagos.' : 'el dueño la aprueba y pasa al Plan de pagos.'}</p>
+  c.innerHTML = `<div class="adm-barra"><p>Para pagos <b>fuera de lo normal</b> (fuera de los gastos fijos y de la mercancía): se pide aquí con el monto y la fecha para pagar; ${dueno ? 'tú los apruebas y pasan solos al Plan de pagos.' : 'el dueño la aprueba y pasa al Plan de pagos.'}</p>
       <span class="espacio"></span><button class="btn btn-primario" id="sp-nueva">+ Nueva solicitud</button></div>
     <nav class="sub-tabs" style="margin-bottom:10px">${[['pendiente', `Por aprobar (${pend.length})`], ['aprobada', 'Aprobadas'], ['rechazada', 'Rechazadas'], ['todas', 'Todas']]
       .map(([k, n]) => `<button class="sub-tab ${SOL.filtro === k ? 'activa' : ''}" data-sf="${k}">${n}</button>`).join('')}</nav>
     <div class="pedidos">${lista.map(s => `<article class="pedido"><header><b>N° ${s.id}</b><span class="badge ${SOL_EST[s.estado][1]}">${SOL_EST[s.estado][0]}</span>
         ${s.estado === 'aprobada' && s.cxp_estado ? `<span class="badge ${s.cxp_estado === 'pagada' ? 'ok' : ''}">${s.cxp_estado === 'pagada' ? 'Pagada' : 'En el plan de pagos'}</span>` : ''}<span class="espacio"></span><b class="num">${usd(s.monto_usd)}</b></header>
       <p style="margin:6px 0"><b>${esc(s.descripcion)}</b>${s.beneficiario ? ` · a ${esc(s.beneficiario)}` : ''}</p>
-      <p class="ayuda">${esc(s.tienda || '')} · pidió ${esc(s.solicitante_nombre || '')} (${esc(s.area)}) · tope <b class="${s.estado === 'pendiente' && s.fecha_tope <= sumarDias(hoy, 2) ? 'rojo' : ''}">${fechaCorta(s.fecha_tope)}</b>${s.tipo ? ` · ${esc(s.tipo)}` : ''}</p>
+      <p class="ayuda">${esc(s.tienda || '')} · pidió ${esc(s.solicitante_nombre || '')} (${esc(s.area)}) · pagar el <b class="${s.estado === 'pendiente' && s.fecha_tope <= sumarDias(hoy, 2) ? 'rojo' : ''}">${fechaCorta(s.fecha_tope)}</b>${s.tipo ? ` · ${esc(s.tipo)}` : ''}</p>
       ${s.nota_dueno ? `<p class="ayuda">Nota del dueño: ${esc(s.nota_dueno)}</p>` : ''}
       ${s.estado === 'pendiente' ? `<footer>${dueno ? `<select class="sel corto sp-tipo" data-s="${s.id}"><option value="">Tipo de gasto…</option>${tiposOpt(s.tipo_gasto_id)}</select>
           <button class="btn btn-sec" data-rech="${s.id}">Rechazar</button><button class="btn btn-primario" data-apr="${s.id}">Aprobar</button>` : `<button class="link" data-can="${s.id}">Cancelar mi solicitud</button>`}</footer>` : ''}</article>`).join('')
@@ -6484,7 +6491,7 @@ async function pintarSolpe(c) {
       <label class="campo"><span>¿Qué hay que pagar? *</span><input id="sp-desc" class="txt" placeholder="Ej. Reparación de la nevera, pendón para la promo…"></label>
       <div class="dos-campos"><label class="campo"><span>A quién</span><input id="sp-ben" class="txt" placeholder="Ej. Técnico, imprenta…"></label>
         <label class="campo"><span>Monto en dólares *</span><input id="sp-monto" class="txt num" inputmode="decimal" placeholder="0,00"></label></div>
-      <div class="dos-campos"><label class="campo"><span>Fecha tope para pagar *</span><input id="sp-f" type="date" class="txt" min="${hoyVE()}" value="${sumarDias(hoyVE(), 3)}"></label>
+      <div class="dos-campos"><label class="campo"><span>Fecha para pagar *</span><input id="sp-f" type="date" class="txt" min="${hoyVE()}" value="${sumarDias(hoyVE(), 3)}"></label>
         <label class="campo"><span>Tipo de gasto (si lo sabes)</span><select id="sp-tipo" class="sel"><option value="">No sé</option>${tiposOpt(null)}</select></label></div></div>
       <div class="modal-pie"><button type="button" class="btn btn-sec" id="sp-x">Cancelar</button><span class="espacio"></span><button class="btn btn-primario">Enviar solicitud</button></div></form>`, 600);
     r.querySelector('#sp-x').onclick = cerrarModal;
@@ -6492,7 +6499,7 @@ async function pintarSolpe(c) {
       const err = m => { r.querySelector('#sp-error').textContent = m; r.querySelector('#sp-error').classList.remove('oculto'); };
       const p = { tienda_id: Number(r.querySelector('#sp-t').value), descripcion: limpiar(r.querySelector('#sp-desc').value), beneficiario: limpiar(r.querySelector('#sp-ben').value),
         monto_usd: r2(leerNum(r.querySelector('#sp-monto').value)), fecha_tope: r.querySelector('#sp-f').value, tipo_gasto_id: r.querySelector('#sp-tipo').value || null };
-      if (p.descripcion.length < 3) return err('Escribe qué hay que pagar'); if (!(p.monto_usd > 0)) return err('Escribe el monto'); if (!p.fecha_tope) return err('Escribe la fecha tope');
+      if (p.descripcion.length < 3) return err('Escribe qué hay que pagar'); if (!(p.monto_usd > 0)) return err('Escribe el monto'); if (!p.fecha_tope) return err('Escribe la fecha para pagar');
       guardando(r.querySelector('.btn-primario'), async () => {
         if (DEMO) DX.solpe.push({ ...p, id: nid(), solicitante_nombre: `${S.perfil.nombre || ''}`.trim(), area: { encargada: 'Tienda', nomina: 'Gestión de Gente', mercadeo: 'Mercadeo', contadora: 'Contabilidad' }[S.perfil.rol] || 'Dueño', estado: 'pendiente', creado_en: new Date().toISOString() }), guardarDemo();
         else await rpc('pos_solpe_crear', { p });
