@@ -4289,12 +4289,56 @@ async function abrirVentasTurno() {
       ${vs.map(v => `<tr class="${v.estado === 'anulada' ? 'anulada' : ''}"><td class="num">${esc(v.numero)}</td><td class="num">${esc(horaCorta(v.fecha))}</td><td>${esc(v.cliente_nombre || '')}</td>
         <td class="chico">${esc(v.items.map(i => i.cantidad + '× ' + i.producto + (i.variante !== 'Único' ? ' ' + i.variante : '')).join(', '))}</td>
         <td class="der num">${usd(v.total_usd)}</td>
-        <td class="acciones">${v.estado === 'anulada' ? '<span class="badge mal">Anulada</span>' : `<button class="link" data-r="${v.id}">Reimprimir</button>${puede('anular') ? `<button class="link rojo" data-a="${v.id}">Anular</button>` : ''}`}</td></tr>`).join('')}
+        <td class="acciones">${v.estado === 'anulada' ? '<span class="badge mal">Anulada</span>' : `<button class="link" data-r="${v.id}">Reimprimir</button>${puede('anular') ? `<button class="link" data-dv="${v.id}">Devolver dinero</button><button class="link rojo" data-a="${v.id}">Anular</button>` : ''}`}</td></tr>`).join('')}
       </tbody></table>` : '<div class="vacio">Todavía no hay ventas en esta caja.</div>'}</div>
     <div class="modal-pie"><span class="espacio"></span><button class="btn btn-primario" id="vt-ok">Cerrar</button></div>`, 860);
   r.querySelector('#vt-ok').onclick = cerrarModal;
   r.querySelectorAll('[data-r]').forEach(b => b.onclick = () => { prepararImpresion(vs.find(v => v.id === Number(b.dataset.r))); window.print(); });
   r.querySelectorAll('[data-a]').forEach(b => b.onclick = () => abrirAnular(vs.find(v => v.id === Number(b.dataset.a))));
+  r.querySelectorAll('[data-dv]').forEach(b => b.onclick = () => abrirDevolver(vs.find(v => v.id === Number(b.dataset.dv))));
+}
+
+// 30/11/2026 (dueño): devolver dinero de una venta (pagó de más, o devolver una parte). Si no quiere nada: Anular.
+function abrirDevolver(v) {
+  const formas = S.d.formas.filter(f => f.activa !== false);
+  const pagadoNeto = r2((v.pagado_usd || 0) - (v.vuelto_usd || 0));
+  const r = abrirModal(`<form id="f-dev"><div class="modal-cab"><h3 class="titulo">Devolver dinero · venta N° ${esc(v.numero)}</h3>
+      <p class="num">Total ${usd(v.total_usd)} · pagó ${usd(v.pagado_usd || 0)}${v.vuelto_usd ? ` · vuelto ya dado ${usd(v.vuelto_usd)}` : ''} · ${esc(v.cliente_nombre || '')}</p>
+      <p class="ayuda">Úsalo cuando el cliente pagó de más (ej.: pasó Bs. 100.000 y eran Bs. 10.000) o se le devuelve una parte. Sale como vuelto de esa venta y se descuenta en el cuadre de esa forma de pago. <b>Si el cliente no quiere el pedido, usa Anular.</b></p></div>
+    <div class="modal-cuerpo"><div id="dv-error" class="mensaje-error oculto"></div>
+      <div class="dos-campos"><label class="campo"><span>Se devuelve por *</span><select id="dv-forma" class="sel">${formas.map(f => `<option value="${f.id}" data-m="${f.moneda}">${esc(f.nombre)}</option>`).join('')}</select></label>
+      <label class="campo"><span>Monto * <small id="dv-mon"></small></span><input id="dv-monto" class="txt" inputmode="decimal"></label></div>
+      <label class="campo"><span>Referencia (pago móvil / transferencia)</span><input id="dv-ref" class="txt"></label>
+      <label class="campo"><span>Motivo *</span><input id="dv-motivo" class="txt" placeholder="Ej.: pasó Bs. 100.000 por error en el punto"></label>
+      ${!DEMO && (S.perfil.rol === 'dueno' || puede('sin_clave')) ? '' : `<label class="campo"><span>Clave de administrador *</span><input id="dv-clave" class="txt" type="password" autocomplete="off" placeholder="${DEMO ? 'En el demo es 123456' : ''}"></label>`}</div>
+    <div class="modal-pie"><button type="button" class="btn btn-sec" id="dv-volver">Volver</button><span class="espacio"></span><button class="btn btn-primario">Registrar devolución</button></div></form>`, 560);
+  const mon = () => { const o = r.querySelector('#dv-forma').selectedOptions[0]; r.querySelector('#dv-mon').textContent = o?.dataset.m === 'USD' ? '($)' : '(Bs.)'; };
+  r.querySelector('#dv-forma').onchange = mon; mon();
+  r.querySelector('#dv-volver').onclick = abrirVentasTurno;
+  r.querySelector('#f-dev').onsubmit = async e => {
+    e.preventDefault();
+    const err = m => { r.querySelector('#dv-error').textContent = m; r.querySelector('#dv-error').classList.remove('oculto'); };
+    const fid = Number(r.querySelector('#dv-forma').value), f = formas.find(x => x.id === fid), monto = leerNum(r.querySelector('#dv-monto').value);
+    const motivo = limpiar(r.querySelector('#dv-motivo').value), ref = limpiar(r.querySelector('#dv-ref').value);
+    if (!(monto > 0)) return err('Escribe el monto'); if (motivo.length < 3) return err('Escribe el motivo');
+    const musd = r2(f.moneda === 'USD' ? monto : monto / (v.tasa || Number(S.tasa.tasa)));
+    if (musd > pagadoNeto + 0.01) return err(`No se puede devolver más de lo que quedó pagado (${usd(pagadoNeto)})`);
+    if (DEMO) {
+      if (r.querySelector('#dv-clave').value !== DEMO_CLAVE) return err('Clave de administrador incorrecta');
+      v.vueltos = v.vueltos || []; v.vueltos.push({ forma_pago_id: fid, forma: f.nombre, moneda: f.moneda, monto, monto_usd: musd, referencia: 'DEVOLUCIÓN: ' + motivo + (ref ? ' · ' + ref : '') });
+      v.vuelto_usd = r2((v.vuelto_usd || 0) + musd); guardarDemo();
+    } else {
+      const b = r.querySelector('.btn-primario'); b.disabled = true;
+      try { Object.assign(v, ventaReal(await rpc('pos_venta_devolver', { p_clave: r.querySelector('#dv-clave')?.value || '', p_venta: v.id, p_forma: fid, p_monto: monto, p_motivo: motivo, p_referencia: ref || null }))); }
+      catch (x) { b.disabled = false; return err(x.message); }
+    }
+    $('impresion').innerHTML = `<div class="c g">CHOCOTENTACIÓN</div><div class="c">${esc(v.tienda || S.tienda.nombre)}</div><div class="c g">DEVOLUCIÓN AL CLIENTE</div>
+      <div class="c">Venta N° ${esc(v.numero)} · ${esc(fechaHora(new Date().toISOString()))}</div><div class="sep"></div>
+      <div class="r g"><span>Devuelto por ${esc(f.nombre)}</span><span>${fmtMon(f.moneda, monto)}</span></div>
+      ${ref ? `<div>Ref.: ${esc(ref)}</div>` : ''}<div>Motivo: ${esc(motivo)}</div><div>Autorizó: ${esc(S.perfil.nombre)}</div>
+      <div style="margin-top:14px">Firma cliente: ____________________</div>`;
+    window.print(); toast('Devolución registrada'); abrirVentasTurno();
+  };
 }
 
 function abrirAnular(v) {
@@ -6936,7 +6980,7 @@ function pintarReporteGeneral(cont, tipos) {
 function pintarAdmReportes() {
   const cont = $('adm-contenido'), t = S.tienda.id;
   REP.desde = REP.desde || hoyVE().slice(0, 8) + '01'; REP.hasta = REP.hasta || hoyVE();
-  const tipos = [['general', 'Reporte general de ventas'], ['libro', 'Libro de ventas (por día)'], ['productos', 'Ventas por producto'], ['cierres', 'Cierres de caja'], ['anulaciones', 'Anulaciones'], ['salidas', 'Salidas de caja'], ['mermas', 'Mermas y ajustes de inventario'], ['entradas', 'Entradas de mercancía']];
+  const tipos = [['general', 'Reporte general de ventas'], ['libro', 'Libro de ventas (por día)'], ['productos', 'Ventas por producto'], ['facturas_prod', 'Facturas de un producto (para cobrar)'], ['cierres', 'Cierres de caja'], ['anulaciones', 'Anulaciones'], ['salidas', 'Salidas de caja'], ['mermas', 'Mermas y ajustes de inventario'], ['entradas', 'Entradas de mercancía']];
   if (REP.tipo === 'general') return pintarReporteGeneral(cont, tipos);
   let cab = [], filas = [], tot = null;
   const enRango = f => diaVE(f) >= REP.desde && diaVE(f) <= REP.hasta;
@@ -6951,6 +6995,14 @@ function pintarAdmReportes() {
       const x = m.get(k) || [i.producto, i.variante === 'Único' ? '' : i.variante, 0, 0, 0]; x[2] += i.cantidad; x[3] += i.total; x[4] += costoItem(i); m.set(k, x); }));
     filas = [...m.values()].map(x => [x.at(0), x.at(1), x.at(2), r2(x.at(3)), r2(x.at(4)), r2(x.at(3) / 1.16 - x.at(4))]).sort((a, b) => b.at(3) - a.at(3));
     tot = ['Total', '', filas.reduce((a, f) => a + f.at(2), 0), ...[3, 4, 5].map(i => r2(filas.reduce((a, f) => a + f.at(i), 0)))];
+  } else if (REP.tipo === 'facturas_prod') {
+    // 30/11/2026 (dueño): "Barquilla única" se vende por convenio con otra tienda y se cobra después: cada factura con N°, cliente y monto
+    cab = ['Fecha', 'Hora', 'Factura N°', 'Cliente', 'Cédula', 'Producto', 'Tamaño o sabor', 'Unidades', 'Total $', 'Total Bs.'];
+    const vs = ventasEn(REP.desde, REP.hasta, t), q = (REP.prod || '').toLowerCase().trim();
+    vs.forEach(v => v.items.forEach(i => { if (!q || !(i.producto + ' ' + i.variante).toLowerCase().includes(q)) return;
+      filas.push([diaVE(v.fecha), fechaHora(v.fecha).split(' ').slice(1).join(' '), v.numero, v.cliente_nombre || '', v.cliente_cedula || '', i.producto, i.variante === 'Único' ? '' : i.variante, i.cantidad, r2(i.total), r2(i.total * (v.total_ves && v.total_usd ? v.total_ves / v.total_usd : 0))]); }));
+    filas.sort((a, b) => String(a.at(0)).localeCompare(String(b.at(0))) || a.at(2) - b.at(2));
+    tot = ['Total', '', filas.length + ' líneas', '', '', '', '', filas.reduce((a, f) => a + f.at(7), 0), r2(filas.reduce((a, f) => a + f.at(8), 0)), r2(filas.reduce((a, f) => a + f.at(9), 0))];
   } else if (REP.tipo === 'cierres') {
     cab = ['Caja', 'Cajero', 'Abrió', 'Cerró', 'Ventas', 'Total $', 'Diferencia $'];
     filas = DEMO_TURNOS.filter(x => x.tienda_id === t && x.estado === 'cerrado' && enRango(x.cerrado_en)).map(x => ['#' + x.numero, x.cajero, fechaHora(x.abierto_en), fechaHora(x.cerrado_en), x.resultado.ventas, r2(x.resultado.total_usd), difCajaUsd(x)]).reverse();
@@ -6977,12 +7029,14 @@ function pintarAdmReportes() {
   const celda = (x, i) => typeof x === 'number' ? (esMonto(i) ? fmt.format(x) : String(x)) : /^\d{4}-\d{2}-\d{2}$/.test(String(x)) ? esc(String(x).split('-').reverse().join('/')) : esc(x);
   cont.innerHTML = `<div class="adm-barra"><select id="rp-tipo" class="sel">${tipos.map(([k, n]) => `<option value="${k}" ${REP.tipo === k ? 'selected' : ''}>${n}</option>`).join('')}</select>
       <label class="rango">Desde <input type="date" id="rp-desde" class="txt corto" value="${REP.desde}"></label><label class="rango">Hasta <input type="date" id="rp-hasta" class="txt corto" value="${REP.hasta}"></label>
+      ${REP.tipo === 'facturas_prod' ? `<input id="rp-prod" class="txt" list="rp-prods" placeholder="Producto (ej.: Barquillas Unik)" value="${esc(REP.prod || '')}" style="min-width:220px"><datalist id="rp-prods">${[...new Set([...S.d.producto.values()].map(p => p.nombre))].sort().map(n => `<option value="${esc(n)}">`).join('')}</datalist>` : ''}
       <span class="espacio"></span><button class="btn btn-primario" id="rp-copiar">Copiar para Excel</button></div>
     <p class="ayuda">${esc(S.tienda.nombre)} · ${filas.length} filas. "Copiar para Excel" copia la tabla; en Excel solo pegas. En la versión real también se descarga como archivo.</p>
     <table class="tabla-simple num"><thead><tr>${cab.map((c, i) => `<th class="${i > 0 && typeof filas.at(0)?.at(i) === 'number' ? 'der' : ''}">${esc(c)}</th>`).join('')}</tr></thead><tbody>
       ${filas.map(f => `<tr>${f.map((x, i) => `<td class="${typeof x === 'number' ? 'der' : ''}">${celda(x, i)}</td>`).join('')}</tr>`).join('') || `<tr><td colspan="${cab.length}" class="vacio">Nada en este período.</td></tr>`}
       ${tot && filas.length ? `<tr class="total">${tot.map((x, i) => `<td class="${typeof x === 'number' ? 'der' : ''}">${celda(x, i)}</td>`).join('')}</tr>` : ''}</tbody></table>`;
   $('rp-tipo').onchange = e => { REP.tipo = e.target.value; pintarAdmReportes(); };
+  if ($('rp-prod')) $('rp-prod').onchange = e => { REP.prod = e.target.value; pintarAdmReportes(); };
   $('rp-desde').onchange = e => { REP.desde = e.target.value || REP.desde; pintarAdmin(); };
   $('rp-hasta').onchange = e => { REP.hasta = e.target.value || REP.hasta; pintarAdmin(); };
   $('rp-copiar').onclick = () => copiarTexto(tsv(cab, [...filas, ...(tot && filas.length ? [tot] : [])].map(f => f.map((x, i) => typeof x === 'number' && esMonto(i) ? numXls(x) : /^\d{4}-\d{2}-\d{2}$/.test(String(x)) ? String(x).split('-').reverse().join('/') : x))));
