@@ -5530,7 +5530,7 @@ function abrirPago(o) {
         <label class="campo"><span>¿Cómo se pagó? *</span><select id="pg-met" class="sel"><option value="">Elige…</option>${METODOS_PAGO.map(m => `<option>${m}</option>`).join('')}</select></label></div>
       <div class="dos-campos"><label class="campo"><span>Moneda *</span><select id="pg-mon" class="sel"><option value="USD">Dólares ($)</option><option value="VES">Bolívares (Bs.)</option></select></label>
         <label class="campo"><span id="pg-ml">Monto en dólares *</span><input id="pg-monto" class="txt num" inputmode="decimal" value="${o.sugerido > 0 ? fmt.format(o.sugerido) : ''}"></label></div>
-      <div class="dos-campos oculto" id="pg-bs"><label class="campo"><span>Tasa (Bs. por $)</span><input id="pg-tasa" class="txt num" inputmode="decimal" value="${tasa0 ? fmt.format(tasa0) : ''}"></label>
+      <div class="dos-campos oculto" id="pg-bs"><label class="campo"><span id="pg-tl">Tasa (Bs. por $)</span><input id="pg-tasa" class="txt num" inputmode="decimal" value="${tasa0 ? fmt.format(tasa0) : ''}"></label>
         <div class="campo"><span>Equivale a</span><b id="pg-eq" class="num">—</b></div></div>
       <div class="dos-campos"><label class="campo"><span>N° de referencia</span><input id="pg-ref" class="txt" placeholder="Ej. 004512"></label>
         <label class="campo"><span>Foto del comprobante</span><input id="pg-foto" type="file" accept="image/*" class="txt"><small id="pg-foto-n" class="ayuda"></small></label></div>
@@ -5547,6 +5547,19 @@ function abrirPago(o) {
   g('#pg-met').onchange = () => { const v = g('#pg-met').value; if (/Bs\.|Pago Móvil|Punto/.test(v) && g('#pg-mon').value !== 'VES') { g('#pg-mon').value = 'VES'; g('#pg-mon').onchange(); }
     if (/Efectivo \$|Zelle|Binance/.test(v) && g('#pg-mon').value !== 'USD') { g('#pg-mon').value = 'USD'; g('#pg-mon').onchange(); } };
   g('#pg-monto').oninput = eq; g('#pg-tasa').oninput = eq;
+  // la tasa es la del día del pago (sáb/dom → la del lunes, como en la caja)
+  let pedidaTasa = 0;
+  const tasaFecha = async () => { const f = g('#pg-fecha').value; if (!f) return; const n = ++pedidaTasa;
+    let t = null, tf = null;
+    if (DEMO) { t = tasa0; tf = f; }
+    else { try { const { data } = await sb.rpc('pos_tasa_fecha', { p_fecha: f }); const x = Array.isArray(data) ? data[0] : data; if (x) { t = Number(x.tasa); tf = x.fecha; } } catch (z) {} }
+    if (n !== pedidaTasa || !r.isConnected) return;
+    if (t > 0) { const ves = g('#pg-mon').value === 'VES', usdAntes = ves ? leerNum(g('#pg-monto').value) / (leerNum(g('#pg-tasa').value) || t) : 0;
+      g('#pg-tasa').value = fmt.format(t); g('#pg-tl').textContent = `Tasa BCV del ${fechaCorta(tf)} (Bs. por $)`;
+      if (ves && o.sugerido > 0 && Math.abs(usdAntes - o.sugerido) < 0.02) g('#pg-monto').value = fmt.format(r2(o.sugerido * t)); }
+    else g('#pg-tl').textContent = 'Tasa (Bs. por $) · no hay tasa de esa fecha: escríbela';
+    eq(); };
+  g('#pg-fecha').onchange = tasaFecha; tasaFecha();
   g('#pg-foto').onchange = async e => { const f = e.target.files[0]; if (!f) return; g('#pg-foto-n').textContent = 'Preparando…';
     try { foto = await comprimirFoto(f); g('#pg-foto-n').textContent = '✓ ' + (f.name || 'foto') + ` (${Math.round(foto.blob.size / 1024)} KB)`; }
     catch (z) { foto = null; g('#pg-foto-n').textContent = 'No se pudo leer esa foto. Prueba otra vez.'; } };
