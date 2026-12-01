@@ -2317,7 +2317,11 @@ async function recargarAdmin() {
   catch (e) { $('adm-contenido').innerHTML = `<div class="mensaje-error">No se pudo cargar: ${esc(e.message)}</div>`; }
 }
 
-setInterval(() => { if (S.tienda && !S.carrito?.length && !document.body.classList.contains('sin-caja') && !$('vista-venta')?.classList.contains('oculto')) recargarVenta(); }, 10 * 60 * 1000);
+const puedeRecargarMenu = () => S.tienda && !S.carrito?.length && !document.body.classList.contains('sin-caja') && !$('vista-venta')?.classList.contains('oculto');
+setInterval(() => { if (puedeRecargarMenu()) recargarVenta(); }, 10 * 60 * 1000);
+// 30/11/2026 (dueño): un producto nuevo creado en Administración (ícono azul) aparece en la caja apenas vuelven a la ventana de vender
+let ultimaRecarga = Date.now();
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && Date.now() - ultimaRecarga > 20000 && puedeRecargarMenu()) { ultimaRecarga = Date.now(); recargarVenta(); } });
 async function recargarVenta() {
   try {
     S.d = prepararCatalogo(await api.catalogo(S.tienda.id));
