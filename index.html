@@ -6794,16 +6794,27 @@ async function pintarSolpe(c) {
       <label class="campo"><span>Tienda *</span><select id="sp-t" class="sel">${ts.map(t => `<option value="${t.id}" ${t.id === S.tienda?.id ? 'selected' : ''}>${esc(t.nombre)}</option>`).join('')}</select></label>
       <label class="campo"><span>¿Qué hay que pagar? *</span><input id="sp-desc" class="txt" placeholder="Ej. Reparación de la nevera, pendón para la promo…"></label>
       <div class="dos-campos"><label class="campo"><span>A quién</span><input id="sp-ben" class="txt" placeholder="Ej. Técnico, imprenta…"></label>
-        <label class="campo"><span>Monto en dólares *</span><input id="sp-monto" class="txt num" inputmode="decimal" placeholder="0,00"></label></div>
+        <label class="campo"><span id="sp-ml">Monto en dólares *</span><input id="sp-monto" class="txt num" inputmode="decimal" placeholder="0,00"></label></div>
+      <div class="dos-campos"><label class="campo"><span>Moneda</span><select id="sp-mon" class="sel"><option value="USD">Dólares ($)</option><option value="VES">Bolívares (Bs.)</option></select></label>
+        <div class="campo oculto" id="sp-bs"><span>Tasa BCV de hoy (Bs. por $)</span><input id="sp-tasa" class="txt num" inputmode="decimal" value="${Number(S.tasa?.tasa) > 0 ? fmt.format(Number(S.tasa.tasa)) : ''}"><small class="ayuda" id="sp-eq"></small></div></div>
       <div class="dos-campos"><label class="campo"><span>Fecha para pagar *</span><input id="sp-f" type="date" class="txt" min="${hoyVE()}" value="${sumarDias(hoyVE(), 3)}"></label>
         <label class="campo"><span>Tipo de gasto (si lo sabes)</span><select id="sp-tipo" class="sel"><option value="">No sé</option>${tiposOpt(null)}</select></label></div></div>
       <div class="modal-pie"><button type="button" class="btn btn-sec" id="sp-x">Cancelar</button><span class="espacio"></span><button class="btn btn-primario">Enviar solicitud</button></div></form>`, 600);
     r.querySelector('#sp-x').onclick = cerrarModal;
+    // 01/12/2026 (dueño): el monto se puede escribir en bolívares; se guarda en $ con la tasa BCV de hoy
+    const spBs = () => r.querySelector('#sp-mon').value === 'VES', spT = () => leerNum(r.querySelector('#sp-tasa').value);
+    const spEq = () => { const b = spBs(), m = leerNum(r.querySelector('#sp-monto').value);
+      r.querySelector('#sp-bs').classList.toggle('oculto', !b); r.querySelector('#sp-ml').textContent = b ? 'Monto en bolívares *' : 'Monto en dólares *';
+      r.querySelector('#sp-eq').textContent = b && m > 0 && spT() > 0 ? 'Equivale a ' + usd(r2(m / spT())) : ''; };
+    r.querySelector('#sp-mon').onchange = spEq; r.querySelector('#sp-monto').oninput = spEq; r.querySelector('#sp-tasa').oninput = spEq;
     r.querySelector('#f-sp').onsubmit = e => { e.preventDefault();
       const err = m => { r.querySelector('#sp-error').textContent = m; r.querySelector('#sp-error').classList.remove('oculto'); };
+      const mEsc = leerNum(r.querySelector('#sp-monto').value);
+      if (spBs() && !(spT() > 0)) return err('Escribe la tasa');
       const p = { tienda_id: Number(r.querySelector('#sp-t').value), descripcion: limpiar(r.querySelector('#sp-desc').value), beneficiario: limpiar(r.querySelector('#sp-ben').value),
-        monto_usd: r2(leerNum(r.querySelector('#sp-monto').value)), fecha_tope: r.querySelector('#sp-f').value, tipo_gasto_id: r.querySelector('#sp-tipo').value || null };
-      if (p.descripcion.length < 3) return err('Escribe qué hay que pagar'); if (!(p.monto_usd > 0)) return err('Escribe el monto'); if (!p.fecha_tope) return err('Escribe la fecha para pagar');
+        monto_usd: spBs() ? r2(mEsc / spT()) : r2(mEsc), fecha_tope: r.querySelector('#sp-f').value, tipo_gasto_id: r.querySelector('#sp-tipo').value || null };
+      if (p.descripcion.length < 3) return err('Escribe qué hay que pagar'); if (!(p.monto_usd > 0)) return err('Escribe el monto');
+      if (spBs()) p.descripcion += ` (Bs. ${fmt.format(r2(mEsc))} a tasa ${fmt.format(spT())})`; if (!p.fecha_tope) return err('Escribe la fecha para pagar');
       guardando(r.querySelector('.btn-primario'), async () => {
         if (DEMO) DX.solpe.push({ ...p, id: nid(), solicitante_nombre: `${S.perfil.nombre || ''}`.trim(), area: { encargada: 'Tienda', nomina: 'Gestión de Gente', mercadeo: 'Mercadeo', contadora: 'Contabilidad' }[S.perfil.rol] || 'Dueño', estado: 'pendiente', creado_en: new Date().toISOString() }), guardarDemo();
         else await rpc('pos_solpe_crear', { p });
