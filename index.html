@@ -4981,6 +4981,10 @@ function pintarAdmInventario() {
         <div class="rec-foto"><label class="btn btn-sec" for="rc-foto">📷 Foto de la factura</label><input id="rc-foto" type="file" accept="image/*,application/pdf" capture="environment" hidden>
           <span id="rc-foto-n" class="ayuda">Sin foto todavía</span></div>
       </div>
+      <div class="rec-grid">
+        <label class="campo"><span>Moneda de los precios *</span><select id="rc-mon" class="sel"><option value="USD">Dólares ($)</option><option value="VES">Bolívares (Bs.)</option></select></label>
+        <label class="campo oculto" id="rc-tasa-c"><span id="rc-tasa-l">Tasa BCV (Bs. por $)</span><input id="rc-tasa" class="txt num" inputmode="decimal"></label>
+      </div>
       <div class="rec-cab"><span>Insumo</span><span>Cantidad</span><span>Precio total (sin IVA)</span><span>Costo por unidad</span><span>Exento</span><span></span></div>
       <div id="mv-filas"></div><button type="button" class="link" id="mv-mas">+ otro insumo</button>
       <div class="rec-iva ayuda" id="rc-iva"></div>
@@ -5020,10 +5024,23 @@ function pintarAdmInventario() {
     const usd4 = n => '$' + new Intl.NumberFormat('es-VE', { maximumFractionDigits: 4 }).format(n);
     const costoAnterior = id => { const e = (DX.movs || []).filter(m => m.insumo_id === id && m.tipo === 'entrada' && Number(m.costo_unit) > 0).sort((a, b) => a.fecha < b.fecha ? 1 : -1)[0];
       return e ? Number(e.costo_unit) : Number(DX.insumos.find(x => x.id === id)?.costo_usd || 0); };
+    // 01/12/2026 (dueño): los precios se pueden escribir en bolívares; se pasan a $ con la tasa BCV de la fecha de la factura
+    const enBs = () => $('rc-mon').value === 'VES', tasaRc = () => leerNum($('rc-tasa').value);
+    const aUsd = v => enBs() ? (tasaRc() > 0 ? v / tasaRc() : 0) : v;
+    let pedidaT = 0;
+    const tasaFac = async () => { const f = $('rc-em').value || hoyVE(), n = ++pedidaT; let tv = null, tf = null;
+      if (DEMO) { tv = Number(S.tasa?.tasa || 0); tf = f; }
+      else { try { const { data } = await sb.rpc('pos_tasa_fecha', { p_fecha: f }); const x = Array.isArray(data) ? data[0] : data; if (x) { tv = Number(x.tasa); tf = x.fecha; } } catch (z) {} }
+      if (n !== pedidaT || !$('rc-tasa')) return;
+      if (tv > 0) { $('rc-tasa').value = fmt.format(tv); $('rc-tasa-l').textContent = `Tasa BCV del ${fechaCorta(tf)} (Bs. por $)`; }
+      else $('rc-tasa-l').textContent = 'Tasa (Bs. por $) · no hay tasa de esa fecha: escríbela';
+      recalcular(); };
+    const pintarMon = () => { const b = enBs(); $('rc-tasa-c').classList.toggle('oculto', !b);
+      ic.querySelectorAll('.fila-rec .con-signo span').forEach(x => x.textContent = b ? 'Bs.' : '$'); recalcular(); };
     const recalcular = () => {
       let tot = 0, dir = 0, des = 0, grav = 0, exe = 0;
       ic.querySelectorAll('.fila-rec').forEach(d => {
-        const id = Number(d.querySelector('.mv-ins').value), m = leerNum(d.querySelector('.mv-costo').value);
+        const id = Number(d.querySelector('.mv-ins').value), m = aUsd(leerNum(d.querySelector('.mv-costo').value));
         d.querySelector('.mv-cant').placeholder = 'En ' + unidad(id);
         if (m > 0) { tot += m; if (claseCosto(DX.insumos.find(x => x.id === id)) === 'desechable') des += m; else dir += m;
           if (d.querySelector('.mv-ex').checked) exe += m; else grav += m; }
@@ -5034,7 +5051,7 @@ function pintarAdmInventario() {
       });
       const iva = r2(grav * TASA_IVA);
       $('rc-iva').innerHTML = tot > 0 ? `Base gravable ${usd(grav)} · IVA ${Math.round(TASA_IVA * 100)} % ${usd(iva)} · Exento ${usd(exe)}` : '';
-      $('rc-total').textContent = usd(r2(tot + iva));
+      $('rc-total').textContent = usd(r2(tot + iva)) + (enBs() && tasaRc() > 0 ? ` · Bs. ${fmt.format(r2((tot + iva) * tasaRc()))}` : '');
       $('rc-clases').textContent = tot > 0 ? `· material directo ${usd(dir)} · desechable ${usd(des)}` : '';
     };
     // Cantidad × costo por unidad = costo total; si escribes uno de los dos, el otro se calcula
@@ -5047,8 +5064,8 @@ function pintarAdmInventario() {
     };
     const fila = (ins, cant) => { const d = document.createElement('div'); d.className = 'fila-rec'; d.dataset.ult = 'total';
       d.innerHTML = `<select class="sel mv-ins">${optsIns}</select><input class="txt num mv-cant" inputmode="decimal">
-        <div class="con-signo"><span>$</span><input class="txt num mv-costo" inputmode="decimal" placeholder="Total de la línea"></div>
-        <div class="con-signo"><span>$</span><input class="txt num mv-cu" inputmode="decimal" placeholder="Se calcula"></div>
+        <div class="con-signo"><span>${enBs() ? 'Bs.' : '$'}</span><input class="txt num mv-costo" inputmode="decimal" placeholder="Total de la línea"></div>
+        <div class="con-signo"><span>${enBs() ? 'Bs.' : '$'}</span><input class="txt num mv-cu" inputmode="decimal" placeholder="Se calcula"></div>
         <label class="mv-ex-l" title="Exento de IVA"><input type="checkbox" class="mv-ex"> <span>Exento</span></label>
         <button type="button" class="quitar" title="Quitar">✕</button>`;
       $('mv-filas').appendChild(d);
@@ -5063,6 +5080,10 @@ function pintarAdmInventario() {
       recalcular(); };
     if (ped && ped.items.length) ped.items.forEach(x => fila(x.insumo_id, x.cantidad)); else fila();
     $('mv-mas').onclick = () => fila();
+    $('rc-mon').onchange = () => { pintarMon(); if (enBs() && !(tasaRc() > 0)) tasaFac(); };
+    $('rc-tasa').oninput = recalcular;
+    $('rc-em').onchange = () => { pintarPago(); tasaFac(); };
+    tasaFac();
     $('f-rec').onsubmit = async e => { e.preventDefault();
       const err = m => { $('mv-error').textContent = m; $('mv-error').classList.remove('oculto'); $('mv-error').scrollIntoView({ block: 'center' }); };
       const o = origen(), central = o === 'central';
@@ -5077,10 +5098,14 @@ function pintarAdmInventario() {
       filas.forEach(x => { x.d.querySelector('.mv-cant').classList.toggle('falta', !(x.c > 0)); x.d.querySelector('.mv-costo').classList.toggle('falta', !(x.m >= 0)); });
       if (filas.some(x => !(x.c > 0))) return err('Escribe la cantidad de cada línea');
       if (filas.some(x => !(x.m >= 0))) return err('Escribe el costo de cada línea (0 si vino sin costo)');
+      let notaBs = '';
+      if (enBs()) { if (!(tasaRc() > 0)) return err('Escribe la tasa del día de la factura');
+        notaBs = `Factura en Bs.: ${fmt.format(r2(filas.reduce((a, x) => a + x.m, 0)))} sin IVA a tasa ${fmt.format(tasaRc())}`;
+        filas.forEach(x => { x.m = Math.round(x.m / tasaRc() * 1e4) / 1e4; }); }
       const provId = Number(o) || null, vence = contado ? em : sumarDias(em, Number($('rc-dias').value));
       if (!central && provId && DX.facturas.some(f => f.proveedor_id === provId && f.numero.toUpperCase() === num.toUpperCase()))
         return err(`La factura ${num} de ese proveedor ya está registrada`);
-      const base = r2(filas.reduce((a, x) => a + x.m, 0)), iva = r2(filas.filter(x => !x.ex).reduce((a, x) => a + x.m, 0) * TASA_IVA), total = r2(base + iva), nota = limpiar($('rc-nota').value);
+      const base = r2(filas.reduce((a, x) => a + x.m, 0)), iva = r2(filas.filter(x => !x.ex).reduce((a, x) => a + x.m, 0) * TASA_IVA), total = r2(base + iva), nota = [limpiar($('rc-nota').value), notaBs].filter(Boolean).join(' · ');
       if (!DEMO) return guardando($('f-rec').querySelector('.btn-primario'), async () => {
         let foto_path = null;
         if (foto && !central) {
