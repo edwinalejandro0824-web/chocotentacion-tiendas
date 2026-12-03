@@ -6624,9 +6624,12 @@ function presupuestoDemo(mes, t = S.tienda.id) {
 }
 const presActual = () => DEMO ? presupuestoDemo(GAS.mes || mesVE()) : (PRES && PRES.tienda_id === S.tienda.id ? PRES : { filas: [] });
 // pagado al 90 % o más = pagado (la diferencia suele ser la tasa del día en que se pagó en Bs.)
-const presFalta = f => f.presupuesto > 0 && f.pagado >= f.presupuesto * 0.9 ? 0 : r2(Math.max(f.presupuesto - f.pagado, 0));
+// 02/12/2026: un impuesto cambia cada mes; si ya se pagó algo ese mes, la línea queda pagada
+const impPagado = f => f.seccion === 'impuesto' && num(f.pagado) > 0;
+const presFalta = f => (f.presupuesto > 0 && f.pagado >= f.presupuesto * 0.9) || impPagado(f) ? 0 : r2(Math.max(f.presupuesto - f.pagado, 0));
 function estadoPres(f, hoy = hoyVE()) {
   if (!f.presupuesto && f.pagado) return '<span class="badge abierta">Pagado sin presupuesto</span>';
+  if (impPagado(f) && f.pagado < f.presupuesto * 0.9) return '<span class="badge ok">Pagado</span>';
   if (f.pagado >= f.presupuesto * 0.9) return f.pagado > f.presupuesto * 1.02 ? `<span class="badge mal">Se pasó ${usd(f.pagado - f.presupuesto)}</span>` : '<span class="badge ok">Pagado</span>';
   const tope = f.fecha_tope || finDeMes((GAS.mes || mesVE()));
   if (tope < hoy) return `<span class="badge mal">Vencido · falta ${usd(presFalta(f))}</span>`;
@@ -7314,6 +7317,11 @@ function pintarAdmReportes() {
     const m = new Map(); ventasEn(REP.desde, REP.hasta, t).forEach(v => v.items.forEach(i => { const k = i.producto + '|' + i.variante;
       const x = m.get(k) || [i.producto, i.variante === 'Único' ? '' : i.variante, 0, 0, 0]; x[2] += i.cantidad; x[3] += i.total; x[4] += costoItem(i); m.set(k, x); }));
     filas = [...m.values()].map(x => [x.at(0), x.at(1), x.at(2), r2(x.at(3)), r2(x.at(4)), r2(x.at(3) / 1.16 - x.at(4))]).sort((a, b) => b.at(3) - a.at(3));
+    // 02/12/2026 (dueño): tocar un producto despliega cada venta (factura N°, cliente, unidades, $ y Bs.)
+    REP.detProd = filas.map(f => { const out = [];
+      ventasEn(REP.desde, REP.hasta, t).forEach(v => v.items.forEach(i => { if (i.producto !== f.at(0) || (i.variante === 'Único' ? '' : i.variante) !== f.at(1)) return;
+        out.push({ fecha: v.fecha, numero: v.numero, cliente: v.cliente_nombre || '', cedula: v.cliente_cedula || '', cant: i.cantidad, total: r2(i.total), bs: r2(i.total * (v.total_ves && v.total_usd ? v.total_ves / v.total_usd : 0)), anulada: v.estado === 'anulada' }); }));
+      return out.sort((a, b) => String(a.fecha).localeCompare(String(b.fecha))); });
     tot = ['Total', '', filas.reduce((a, f) => a + f.at(2), 0), ...[3, 4, 5].map(i => r2(filas.reduce((a, f) => a + f.at(i), 0)))];
   } else if (REP.tipo === 'facturas_prod') {
     // 30/11/2026 (dueño): "Barquilla única" se vende por convenio con otra tienda y se cobra después: cada factura con N°, cliente y monto
@@ -7358,6 +7366,22 @@ function pintarAdmReportes() {
       ${filas.map(f => `<tr>${f.map((x, i) => `<td class="${typeof x === 'number' ? 'der' : ''}">${celda(x, i)}</td>`).join('')}</tr>`).join('') || `<tr><td colspan="${cab.length}" class="vacio">Nada en este período.</td></tr>`}
       ${tot && filas.length ? `<tr class="total">${tot.map((x, i) => `<td class="${typeof x === 'number' ? 'der' : ''}">${celda(x, i)}</td>`).join('')}</tr>` : ''}</tbody></table>`;
   $('rp-tipo').onchange = e => { REP.tipo = e.target.value; pintarAdmReportes(); };
+  if (REP.tipo === 'productos') cont.querySelectorAll('tbody tr:not(.total)').forEach((tr, k) => { const det = REP.detProd?.[k]; if (!det) return;
+    tr.style.cursor = 'pointer'; tr.title = 'Toca para ver cada venta'; tr.firstElementChild.innerHTML = '▸ ' + tr.firstElementChild.innerHTML;
+    tr.onclick = () => { const sig = tr.nextElementSibling;
+      if (sig?.classList.contains('rp-det')) { sig.remove(); tr.firstElementChild.innerHTML = tr.firstElementChild.innerHTML.replace('▾', '▸'); return; }
+      tr.firstElementChild.innerHTML = tr.firstElementChild.innerHTML.replace('▸', '▾');
+      const d = document.createElement('tr'); d.className = 'rp-det';
+      const fil = det.map(x => [diaVE(x.fecha).split('-').reverse().join('/'), fechaHora(x.fecha).split(' ').slice(1).join(' '), x.numero, x.cliente, x.cedula, x.cant, x.total, x.bs]);
+      d.innerHTML = `<td colspan="${cab.length}" style="background:var(--fondo-suave,#faf6f2);padding:8px 12px">
+        <div class="adm-barra" style="margin:0 0 6px"><b>${esc(filas[k].at(0))}${filas[k].at(1) ? ' · ' + esc(filas[k].at(1)) : ''}</b> · ${det.length} ventas<span class="espacio"></span><button class="link" data-cdet>Copiar estas ventas</button></div>
+        <table class="tabla-simple num"><thead><tr><th>Fecha</th><th>Hora</th><th>Factura N°</th><th>Cliente</th><th>Cédula</th><th class="der">Unidades</th><th class="der">Total $</th><th class="der">Total Bs.</th></tr></thead><tbody>
+        ${fil.map(f => `<tr><td>${f[0]}</td><td>${esc(f[1])}</td><td>${f[2]}</td><td>${esc(f[3])}</td><td>${esc(f[4])}</td><td class="der">${f[5]}</td><td class="der">${fmt.format(f[6])}</td><td class="der">${fmt.format(f[7])}</td></tr>`).join('')}
+        <tr class="total"><td>Total</td><td></td><td>${det.length} ventas</td><td></td><td></td><td class="der">${det.reduce((a, x) => a + x.cant, 0)}</td><td class="der">${fmt.format(r2(det.reduce((a, x) => a + x.total, 0)))}</td><td class="der">${fmt.format(r2(det.reduce((a, x) => a + x.bs, 0)))}</td></tr></tbody></table></td>`;
+      tr.after(d);
+      d.querySelector('[data-cdet]').onclick = e => { e.stopPropagation(); copiarTexto(tsv(['Fecha', 'Hora', 'Factura N°', 'Cliente', 'Cédula', 'Unidades', 'Total $', 'Total Bs.'], fil.map(f => f.map((x, i) => i >= 6 ? numXls(x) : x)))); };
+      d.onclick = e => e.stopPropagation(); };
+  });
   if ($('rp-prod')) $('rp-prod').onchange = e => { REP.prod = e.target.value; pintarAdmReportes(); };
   // 30/11/2026 (dueño): anular una entrada mal cargada (saca del inventario lo que entró)
   if (REP.tipo === 'entradas' && !DEMO && ['dueno', 'gerente'].includes(S.perfil.rol)) {
