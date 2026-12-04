@@ -2681,7 +2681,7 @@ function nomSembrarDemo() {
   const T = (nombres, apellidos, grupo, centro, cargo, extra) => ({ id: id(), cedula: String(20000000 + Math.floor(Math.random() * 9e6)), nombres, apellidos, grupo, centro,
     entidad_id: grupo === 'fabrica' ? ent[1].id : ent[0].id, cargo, tipo: 'fijo', fecha_ingreso: sumarDias(hoy, -200), paquete_mensual_usd: 240, tarifa_extra_usd: 1,
     bono_traslado_usd: 0, bono_fijo_usd: 0, horario: [8, 8, 8, 8, 8, 0, 0], activo: true, ...extra });
-  DX.nom = { config: { sueldo_minimo_bs: 130, cestaticket_usd: 40, ivss_pct: 4, rpe_pct: 0.5, faov_pct: 1, horas_semana: 40, descontar_retardos: false },
+  DX.nom = { config: { sueldo_minimo_bs: 130, cestaticket_usd: 40, ivss_pct: 4, rpe_pct: 0.5, faov_pct: 1, horas_semana: 40, bono_asistencia_usd: 10, descontar_retardos: false },
     entidades: ent, periodos: [], lineas: {},
     trabajadores: [T('Ana', 'Pérez', 'tiendas', 'Centro', 'Operador integral', { horario: [11, 11, 0, 0, 11, 7, 11] }),
       T('Luis', 'Gómez', 'tiendas', 'Centro', 'Líder de tienda', { tarifa_extra_usd: 1.25, bono_traslado_usd: 14, horario: [11, 0, 11, 11, 0, 11, 11] }),
@@ -2715,9 +2715,19 @@ function calcNomina(t, p, d, cfg) {
   const horasTot = r2(horas.reduce((a, x) => a + (x || 0), 0));
   const faltasAuto = quinc ? 0 : fechas.filter((f, i) => Number(t.horario?.[(nomDow(f) + 6) % 7] || 0) > 0 && !(horas[i] > 0)).length;
   const faltas = d.faltas != null && d.faltas !== '' ? Number(d.faltas) : faltasAuto;
-  const diasPag = Math.max(base - faltas, 0), lunes = fechas.filter(f => nomDow(f) === 1).length;
+  // Pago por horas reales (04/12/2026, Katherine): con las horas de la semana completas (40 h) se paga el período entero;
+  // con menos, se paga lo trabajado (cada 8 h = 1 día de $8) + los 2 días de descanso. Ej.: 28 h → 3,5 + 2 = 5,5 días = $44.
+  const semanas = fechas.length / 7, hSem = Number(cfg.horas_semana) * semanas, hDia = Number(cfg.horas_semana) / 5;
+  const porHoras = !quinc && horasTot > 0 && horasTot < hSem;
+  const faltasMano = d.faltas != null && d.faltas !== '';
+  const diasPag = porHoras ? r2(horasTot / hDia + 2 * semanas)
+    : Math.max(base - (quinc || horasTot <= 0 || faltasMano ? faltas : 0), 0), lunes = fechas.filter(f => nomDow(f) === 1).length;
   const trabajados = quinc ? diasPag : horas.filter(h => h > 0).length;
-  const extraAuto = quinc ? 0 : Math.max(0, horasTot - Number(cfg.horas_semana) * fechas.length / 7);
+  const laborados = quinc ? diasPag : porHoras ? r2(horasTot / hDia) : r2(Math.max(diasPag - 2 * semanas, 0));
+  const extraAuto = quinc ? 0 : Math.max(0, horasTot - hSem);
+  // Bono de asistencia de la fábrica: completo las horas de la semana → $10 (Ajustes); se puede cambiar en la línea
+  const asistencia = d.asistencia != null && d.asistencia !== '' ? Number(d.asistencia) : (p.grupo === 'fabrica' && horasTot >= hSem && hSem > 0 ? Number(cfg.bono_asistencia_usd ?? 10) : 0);
+  const fisico = Number(d.transporte_fisico || 0);
   const extraH = r2(extraAuto + Number(d.extra_ajuste || 0));
   const traslado = d.traslado != null && d.traslado !== '' ? Number(d.traslado) : r2(Number(t.bono_traslado_usd || 0) * diasPag / base);
   const bonoFijo = d.bono_fijo != null && d.bono_fijo !== '' ? Number(d.bono_fijo) : Number(t.bono_fijo_usd || 0);
@@ -2736,9 +2746,10 @@ function calcNomina(t, p, d, cfg) {
   const baseSem = Number(cfg.sueldo_minimo_bs) * 12 / 52;
   const ivss = r2(baseSem * Number(cfg.ivss_pct) / 100 * lunes), rpe = r2(baseSem * Number(cfg.rpe_pct) / 100 * lunes), faov = r2(sueldoBs * Number(cfg.faov_pct) / 100);
   const leyNeto = r2(sueldoBs - ivss - rpe - faov), pagoExtra = r2(extraH * Number(t.tarifa_extra_usd || 0));
-  const comp = r2(complemento + traslado + bonoFijo + pagoExtra + otros - descuentos);
-  const total = r2(leyNeto / tasa + ticket + comp);
-  return { tipo: 'fijo', tasa, dias_periodo: base, dias_pagados: diasPag, dias_trabajados: trabajados, descanso: Math.max(diasPag - trabajados, 0), faltas, lunes,
+  const comp = r2(complemento + traslado + asistencia + bonoFijo + pagoExtra + otros - descuentos);
+  const total = r2(leyNeto / tasa + ticket + comp + fisico);
+  return { tipo: 'fijo', tasa, dias_periodo: base, dias_pagados: diasPag, dias_trabajados: trabajados, dias_laborados: laborados, descanso: r2(Math.max(diasPag - laborados, 0)), por_horas: porHoras, faltas, lunes,
+    asistencia, transporte_fisico: fisico, obs: d.obs || '',
     horas_total: horasTot, horas_extra: extraH, tarifa_extra: Number(t.tarifa_extra_usd || 0), pago_extra: pagoExtra,
     sueldo_bs: sueldoBs, ivss, rpe, faov, ley_neto_bs: leyNeto, ticket_usd: ticket, ticket_bs: r2(ticket * tasa),
     complemento, traslado, bono_fijo: bonoFijo, otros, descuentos, desc_retardo: descRetardo, complementarios_usd: comp,
@@ -2846,10 +2857,10 @@ function pintarNomPeriodo(c) {
   lineas.forEach(l => { l.datos = l.datos || {}; if (!quinc && !l.datos.horas) l.datos.horas = nomHorasIniciales(l.t, p); const c2 = calcNomina(l.t, p, l.datos, cfg);
     if (!cerrada && JSON.stringify(c2) !== JSON.stringify(l.calculo)) { l.calculo = c2; pendientes.push(l); } else if (!l.calculo) l.calculo = c2; });
   if (pendientes.length) nomGuardarLineas(pendientes);
-  const ro = cerrada ? 'disabled' : '';
+  const ro = cerrada ? 'disabled' : '', fab = p.grupo === 'fabrica';
   const inp = (l, k, v, w = 56, extra = '') => `<input class="txt num nm-in" data-l="${l.id}" data-k="${k}" value="${v ?? ''}" inputmode="decimal" style="width:${w}px" ${ro} ${extra}>`;
   let centro = null;
-  const filas = lineas.map(l => { const d = l.datos, k = l.calculo, cab = l.t.centro !== centro ? (centro = l.t.centro, `<tr class="nm-centro"><td colspan="${quinc ? 9 : 16}">${esc(centro || 'Sin centro')}</td></tr>`) : '';
+  const filas = lineas.map(l => { const d = l.datos, k = l.calculo, cab = l.t.centro !== centro ? (centro = l.t.centro, `<tr class="nm-centro"><td colspan="${quinc ? 10 : 19}">${esc(centro || 'Sin centro')}</td></tr>`) : '';
     return cab + `<tr data-fila="${l.id}"><td><button class="link" data-rec="${l.id}">${esc(nomNombre(l.t))}</button>${cerrada ? '' : ` <button class="quitar" data-nq="${l.id}" title="Quitar de esta nómina">✕</button>`}<br><span class="ayuda">${esc(l.t.cargo || '')}${l.t.tipo === 'destajo' ? ' · a destajo' : ''}</span></td>
       ${quinc ? '' : (d.horas || []).map((h, i) => `<td>${inp(l, 'h' + i, h, 44)}</td>`).join('') + `<td class="der" data-o="horas">${fmtCant(k.horas_total)}</td>`}
       <td>${inp(l, 'faltas', d.faltas ?? '', 40, `placeholder="${k.faltas}"`)}</td>
@@ -2857,8 +2868,10 @@ function pintarNomPeriodo(c) {
       <td>${inp(l, 'retardo_min', d.retardo_min ?? '', 44, 'placeholder="min"')}</td>
       <td>${inp(l, 'traslado', d.traslado ?? '', 52, `placeholder="${fmt.format(k.traslado)}"`)}</td>
       ${quinc ? `<td>${inp(l, 'bono_fijo', d.bono_fijo ?? '', 52, `placeholder="${fmt.format(k.bono_fijo)}"`)}</td>` : ''}
+      ${fab ? `<td>${inp(l, 'asistencia', d.asistencia ?? '', 52, `placeholder="${fmt.format(k.asistencia || 0)}"`)}</td><td>${inp(l, 'transporte_fisico', d.transporte_fisico ?? '', 52, 'placeholder="0"')}</td>` : ''}
       <td><button class="link" data-desc="${l.id}" ${ro}>${k.descuentos ? usd(k.descuentos) : 'Agregar'}</button>${nomSum(d.otros) ? `<br><span class="ayuda">+${usd(nomSum(d.otros))} otros</span>` : ''}</td>
-      <td class="der" data-o="total"><b>${usd(k.total_usd)}</b><br><span class="ayuda">${ves(k.total_bs)}</span></td></tr>`; }).join('');
+      <td><input class="txt nm-in" data-l="${l.id}" data-k="obs" value="${esc(d.obs || '')}" placeholder="Motivo…" style="width:130px" ${ro}></td>
+      <td class="der" data-o="total"><b>${usd(k.total_usd)}</b><br><span class="ayuda">${ves(k.total_bs)}</span>${k.por_horas ? `<br><span class="ayuda">${fmtCant(k.dias_pagados)} días</span>` : ''}</td></tr>`; }).join('');
   const T = k => r2(lineas.reduce((a, l) => a + (l.calculo?.[k] || 0), 0));
   c.innerHTML = `<div class="adm-barra"><button class="btn btn-sec" id="nm-volver">← Nóminas</button>
       <h4 style="margin:0">${NOM_GRUPO_CORTO[p.grupo]} · ${fechaLarga(p.desde)} al ${fechaLarga(p.hasta)}</h4>${cerrada ? '<span class="badge ok">Cerrada</span>' : '<span class="badge abierta">Abierta</span>'}
@@ -2870,16 +2883,17 @@ function pintarNomPeriodo(c) {
     <div class="adm-barra"><button class="btn btn-sec" id="nm-recibos">🧾 Recibos</button><button class="btn btn-sec" id="nm-relacion">Relación de pago</button><button class="btn btn-sec" id="nm-xls">Copiar para Excel</button>
       ${cerrada ? '' : '<button class="btn btn-sec" id="nm-agregar">+ Agregar trabajador</button>'}<span class="espacio"></span>
       ${cerrada ? (S.perfil.rol === 'dueno' || DEMO ? '<button class="btn btn-sec" id="nm-reabrir">Reabrir</button>' : '') : '<button class="btn btn-sec" id="nm-borrar">Borrar</button><button class="btn btn-primario" id="nm-cerrar">Cerrar nómina</button>'}</div>
-    <p class="ayuda">${quinc ? 'Quincenal: anota las faltas, las horas extras de la quincena y los descuentos.' : `Horas trabajadas cada día (vienen del horario). Pasado de ${fmtCant(cfg.horas_semana)} h en la semana se pagan como horas extras. Si un día con horario quedó en 0 cuenta como falta; puedes cambiar las faltas a mano.`}
+    <p class="ayuda">${quinc ? 'Quincenal: anota las faltas, las horas extras de la quincena y los descuentos.' : `Horas trabajadas cada día (vienen del horario). Con ${fmtCant(cfg.horas_semana)} h en la semana se paga la semana completa; con menos, se paga lo trabajado (cada ${fmtCant(cfg.horas_semana / 5)} h = 1 día) + los 2 días de descanso. Pasado de ${fmtCant(cfg.horas_semana)} h se pagan como horas extras.${fab ? ` Bono de asistencia: $${fmt.format(cfg.bono_asistencia_usd ?? 10)} a quien complete las ${fmtCant(cfg.horas_semana)} h. El transporte físico se suma al total y se entrega en bolívares en efectivo.` : ''}`}
       Lo que está en gris es lo que el sistema calcula; si escribes otro número, manda el tuyo.</p>
     <div class="tabla-scroll"><table class="tabla-simple nm-tabla"><thead><tr><th>Trabajador</th>
       ${quinc ? '' : fechas.map(f => `<th>${DIAS_CORTOS[nomDow(f)]}<br>${f.slice(8)}</th>`).join('') + '<th class="der">Horas</th>'}
-      <th>Faltas</th><th>Extra (h)</th><th>Retardo</th><th>Bono traslados $</th>${quinc ? '<th>Bono fijo $</th>' : ''}<th>Descuentos</th><th class="der">Total</th></tr></thead>
+      <th>Faltas</th><th>Extra (h)</th><th>Retardo</th><th>Bono traslados $</th>${quinc ? '<th>Bono fijo $</th>' : ''}${fab ? '<th>Bono asistencia $</th><th>Transporte físico (en Bs.) $</th>' : ''}<th>Descuentos</th><th>Observaciones</th><th class="der">Total</th></tr></thead>
       <tbody>${filas || `<tr><td colspan="16" class="vacio">No hay trabajadores en esta nómina.</td></tr>`}</tbody></table></div>`;
   $('nm-volver').onclick = () => { NOM.periodoId = null; NOMP = null; DEMO ? pintarNomina() : nomRefrescar(); };
   c.querySelectorAll('.nm-in').forEach(i => i.onchange = () => {
     const l = lineas.find(x => x.id === Number(i.dataset.l)), k = i.dataset.k, v = i.value.trim();
-    if (k.startsWith('h')) { l.datos.horas[Number(k.slice(1))] = leerNum(v) || 0; }
+    if (k === 'obs') { if (v) l.datos.obs = limpiar(v); else delete l.datos.obs; }
+    else if (k.startsWith('h')) { l.datos.horas[Number(k.slice(1))] = leerNum(v) || 0; }
     else if (v === '') delete l.datos[k]; else l.datos[k] = leerNum(v);
     l.calculo = calcNomina(l.t, p, l.datos, cfg); nomGuardarLineas([l]);
     setTimeout(() => { const a = document.activeElement, key = a?.dataset?.l ? [a.dataset.l, a.dataset.k] : null; pintarNomPeriodo(c);
@@ -2888,9 +2902,9 @@ function pintarNomPeriodo(c) {
   c.querySelectorAll('[data-rec]').forEach(b => b.onclick = () => { const l = lineas.find(x => x.id === Number(b.dataset.rec)); nomImprimir([nomReciboHTML(l.t, p, l.datos, l.calculo)], 'Recibo ' + nomNombre(l.t)); });
   $('nm-recibos').onclick = () => nomImprimir(lineas.map(l => nomReciboHTML(l.t, p, l.datos, l.calculo)), 'Recibos de nómina');
   $('nm-relacion').onclick = () => nomRelacionElegir(p, lineas);
-  $('nm-xls').onclick = () => copiarTexto(['Centro\tTrabajador\tCédula\tCargo\tDías pagados\tHoras\tHoras extra\tSueldo ley Bs\tIVSS\tRPE\tFAOV\tNeto ley Bs\tCestaticket $\tComplemento $\tTraslado $\tBono fijo $\tHoras extra $\tOtros $\tDescuentos $\tCuenta jurídica Bs\tCuenta personal $\tTotal $\tTotal Bs',
+  $('nm-xls').onclick = () => copiarTexto(['Centro\tTrabajador\tCédula\tCargo\tDías pagados\tHoras\tHoras extra\tSueldo ley Bs\tIVSS\tRPE\tFAOV\tNeto ley Bs\tCestaticket $\tComplemento $\tTraslado $\tBono fijo $\tHoras extra $\tBono asistencia $\tTransporte físico $\tOtros $\tDescuentos $\tCuenta jurídica Bs\tCuenta personal $\tTotal $\tTotal Bs\tObservaciones',
     ...lineas.map(l => { const k = l.calculo; return [l.t.centro, nomNombre(l.t), l.t.cedula, l.t.cargo, k.dias_pagados ?? k.dias_trabajados, k.horas_total, k.horas_extra || 0, k.sueldo_bs || 0, k.ivss || 0, k.rpe || 0, k.faov || 0, k.ley_neto_bs,
-      k.ticket_usd, k.complemento || k.pago_destajo || 0, k.traslado, k.bono_fijo, k.pago_extra || 0, k.otros, k.descuentos, k.juridica_bs || 0, k.complementarios_usd, k.total_usd, k.total_bs]
+      k.ticket_usd, k.complemento || k.pago_destajo || 0, k.traslado, k.bono_fijo, k.pago_extra || 0, k.asistencia || 0, k.transporte_fisico || 0, k.otros, k.descuentos, k.juridica_bs || 0, k.complementarios_usd, k.total_usd, k.total_bs, l.datos.obs || '']
       .map(x => typeof x === 'number' ? fmt.format(x) : (x ?? '')).join('\t'); })].join('\n'));
   c.querySelectorAll('[data-nq]').forEach(b => b.onclick = async () => { const l = lineas.find(x => x.id === Number(b.dataset.nq));
     if (!confirm(`¿Quitar a ${nomNombre(l.t)} de esta nómina? (Sigue en la lista de trabajadores.)`)) return;
@@ -2959,55 +2973,52 @@ function nomImprimir(partes, titulo, horizontal) {
     .rel td,.rel th{border-bottom:1px solid #ddd;font-size:8.5px;padding:2px 3px} .rel th{white-space:normal} .centro{text-align:center} body>div:last-child{page-break-after:auto!important} .logo-doc{text-align:center;margin:0 0 6px} .logo-doc img{height:52px}</style></head><body>${partes.join('')}<script>window.onload=()=>window.print()<\/script></body></html>`);
   w.document.close();
 }
+// Texto legal del recibo original (archivo de Katherine, hoja SARAI RUBIO, 04/12/2026)
+const CLAUSULA_CESTATICKET = 'Por medio de la presente hago constar que recibo el pago del beneficio del Cestaticket Socialista según art. 5 del decreto 2.066, publicado en gaceta oficial 40.773 de fecha 23/10/2015 y que de acuerdo al art. 7 del mismo decreto no será considerado salario de conformidad con lo establecido en la ley orgánica del trabajo.';
 function nomReciboHTML(t, p, d, k) {
   const ent = NOMD.entidades.find(e => e.id === t.entidad_id) || {}, b = n => fmt.format(n || 0), fila = (c, x, y, z = '') => `<tr><td>${c}</td><td class="der">${x}</td><td class="der">${y}</td><td class="der">${z}</td></tr>`;
   const conceptos = (arr, signo = '') => (arr || []).map(x => `<tr><td>${esc(x.concepto)}${x.detalle ? ' · ' + esc(x.detalle) : ''}</td><td></td><td class="der">${signo}${b(x.monto)}</td></tr>`).join('');
   return `<div class="recibo"><div class="cab"><div><h2>${esc(ent.nombre || NEGOCIO_NOMBRE)}</h2><div>RIF: ${esc(ent.rif || '—')}</div></div><div class="der"><b>RECIBO DE PAGO</b><br>Período: ${fechaLarga(p.desde)} al ${fechaLarga(p.hasta)}<br>Fecha de pago: ${fechaLarga(p.fecha_pago)} · Tasa BCV ${b(p.tasa)}</div></div>
     <table style="margin-top:6px"><tr><td><b>Trabajador:</b> ${esc(nomNombre(t))}</td><td><b>C.I.:</b> V-${esc(t.cedula)}</td><td><b>Cargo:</b> ${esc(t.cargo || '')}</td><td><b>Ingreso:</b> ${t.fecha_ingreso ? fechaLarga(t.fecha_ingreso) : '—'}</td></tr></table>
-    ${k.tipo === 'destajo' ? `<h3>Pago por horas (a destajo)</h3><table>${fila(`Horas trabajadas: ${fmtCant(k.horas_total)} × $${b(t.tarifa_extra_usd)}`, '', '$' + b(k.pago_destajo))}</table>` : `
+    ${k.tipo === 'destajo' ? `<h3>Pago por horas (a destajo)</h3><table>${fila(`Horas trabajadas: ${fmtCant(k.horas_total)} × $${b(t.tarifa_extra_usd)}`, '', '$' + b(k.pago_destajo))}</table><p class="grande">TOTAL A RECIBIR: $${b(k.total_usd)} (Bs. ${b(k.total_bs)})</p>` : `
     <h3>1. Pago de ley (Bs.) — sueldo mensual Bs. ${b(NOMD.config.sueldo_minimo_bs)}</h3><table><tr><th>Concepto</th><th class="der">Días</th><th class="der">Asignación</th><th class="der">Deducción</th></tr>
-      ${fila('Días laborados', k.dias_trabajados, b(NOMD.config.sueldo_minimo_bs / 30 * k.dias_trabajados))}${fila('Descanso semanal / días pagados no laborados', k.descanso, b(NOMD.config.sueldo_minimo_bs / 30 * k.descanso))}
+      ${fila('Días laborados' + (k.por_horas ? ` (${fmtCant(k.horas_total)} h)` : ''), fmtCant(k.dias_laborados ?? k.dias_trabajados), b(NOMD.config.sueldo_minimo_bs / 30 * (k.dias_laborados ?? k.dias_trabajados)))}${fila('Descanso semanal', fmtCant(k.descanso), b(NOMD.config.sueldo_minimo_bs / 30 * k.descanso))}
       ${fila(`Retención Seguro Social (IVSS ${b(NOMD.config.ivss_pct)} %, ${k.lunes} lunes)`, '', '', b(k.ivss))}${fila(`Régimen Prestacional de Empleo (RPE ${b(NOMD.config.rpe_pct)} %)`, '', '', b(k.rpe))}${fila(`Vivienda y Hábitat (FAOV ${b(NOMD.config.faov_pct)} %)`, '', '', b(k.faov))}
       <tr class="tot"><td>Neto a pagar de ley</td><td></td><td></td><td class="der">Bs. ${b(k.ley_neto_bs)}</td></tr></table>
-    <h3>2. Cestaticket (no forma parte del salario)</h3><table>${fila(`Cestaticket $${b(NOMD.config.cestaticket_usd)} al mes`, k.dias_pagados, '$' + b(k.ticket_usd), 'Bs. ' + b(k.ticket_bs))}</table>`}
-    <h3>${k.tipo === 'destajo' ? '' : '3. '}Pagos complementarios ($)</h3><table>
-      ${k.tipo === 'destajo' ? '' : `<tr><td>Bono complemento alimentación</td><td></td><td class="der">${b(k.complemento)}</td></tr>`}
-      ${k.traslado ? `<tr><td>Bono traslados</td><td></td><td class="der">${b(k.traslado)}</td></tr>` : ''}
-      ${k.pago_extra ? `<tr><td>Bono guerra económica</td><td></td><td class="der">${b(k.pago_extra)}</td></tr>` : ''}
-      ${k.bono_fijo ? `<tr><td>Complemento fijo</td><td></td><td class="der">${b(k.bono_fijo)}</td></tr>` : ''}${conceptos(d.otros)}
-      ${(d.descuentos || []).length || k.desc_retardo ? `<tr><td colspan="3"><b>Descuentos</b></td></tr>${conceptos(d.descuentos, '−')}${k.desc_retardo ? `<tr><td>Retardos (${d.retardo_min} min)</td><td></td><td class="der">−${b(k.desc_retardo)}</td></tr>` : ''}` : ''}
-      ${k.faltas ? `<tr><td colspan="3" class="nota">Ausencias: ${k.faltas} día(s) no pagados</td></tr>` : ''}
-      <tr class="tot"><td>Total complementarios</td><td></td><td class="der">$${b(k.complementarios_usd)}</td></tr></table>
-    <p class="grande">TOTAL A RECIBIR: $${b(k.total_usd)} (Bs. ${b(k.total_bs)})</p>
+    <h3>2. Cestaticket</h3><table>${fila(`Cestaticket $${b(NOMD.config.cestaticket_usd)} al mes`, fmtCant(k.dias_pagados), '$' + b(k.ticket_usd), 'Bs. ' + b(k.ticket_bs))}</table>
+    <p class="nota">${CLAUSULA_CESTATICKET}</p>
+    <p class="grande">TOTAL A RECIBIR: Bs. ${b(k.juridica_bs)}</p>`}
+    ${k.faltas && !k.por_horas ? `<p class="nota">Ausencias: ${k.faltas} día(s) no pagados</p>` : ''}${d.obs ? `<p><b>Observaciones:</b> ${esc(d.obs)}</p>` : ''}
     <div class="firma"><span>Recibí conforme: ______________________</span><span>C.I.: ______________</span></div></div>`;
 }
 // Relación de pago (23/11/2026, Katherine + Gladys): $ y Bs lado a lado, desglose con los títulos EXACTOS de su Excel
 // y por tienda (consolidado, una tienda, o cada tienda por separado; Excel con una hoja por tienda).
-const NOM_DESGLOSE = ['SUELDO LEY SEMANAL EN BS', 'TICKET LEY SEMANAL EN BS', 'PAGO COMPLEMENTO ALIMENTACION', 'BONO TRASLADOS (ASISTENCIAS)', 'BONO GUERRA ECONOMICA (HORAS EXTRAS)'];
+const NOM_DESGLOSE = ['SUELDO LEY SEMANAL EN BS', 'TICKET LEY SEMANAL EN BS', 'PAGO COMPLEMENTO ALIMENTACION', 'BONO TRASLADOS (ASISTENCIAS)', 'BONO GUERRA ECONOMICA (HORAS EXTRAS)', 'BONO TRANSPORTE FISICO EN BS'];
 function nomPago(k, tasa) {
   const bs = x => r2((x || 0) * tasa), comp = k.complemento || k.pago_destajo || 0, otros = (k.otros || 0);
-  const personalBs = bs(k.complementarios_usd), traslBs = bs((k.traslado || 0) + otros), guerraBs = bs(k.pago_extra);
+  const trasl = (k.traslado || 0) + (k.asistencia || 0), fis = k.transporte_fisico || 0;
+  const personalBs = bs(k.complementarios_usd), traslBs = bs(trasl + otros), guerraBs = bs(k.pago_extra), fisBs = bs(fis);
   const juridica = r2(k.juridica_bs || 0);
   return { dias: k.dias_pagados ?? k.dias_trabajados, hx: k.horas_extra || 0, ley: k.ley_neto_bs || 0, ticket: k.ticket_bs || 0, juridica,
-    comp, compBs: bs(comp), trasl: k.traslado || 0, traslBs: bs(k.traslado), extra: k.pago_extra || 0, extraBs: guerraBs,
+    comp, compBs: bs(comp), trasl, traslBs: bs(trasl), fis, fisBs, obs: k.obs || '', extra: k.pago_extra || 0, extraBs: guerraBs,
     otros: otros + (k.bono_fijo || 0), otrosBs: bs(otros + (k.bono_fijo || 0)), desc: k.descuentos || 0, descBs: bs(k.descuentos),
-    personal: k.complementarios_usd || 0, personalBs, totalUsd: k.total_usd || 0, totalBs: r2(juridica + personalBs),
-    d: [k.ley_neto_bs || 0, k.ticket_bs || 0, r2(personalBs - traslBs - guerraBs), traslBs, guerraBs] };
+    personal: k.complementarios_usd || 0, personalBs, totalUsd: k.total_usd || 0, totalBs: r2(juridica + personalBs + fisBs),
+    d: [k.ley_neto_bs || 0, k.ticket_bs || 0, r2(personalBs - traslBs - guerraBs), traslBs, guerraBs, fisBs] };
 }
 function nomRelacionHTML(p, lineas, titulo) {
   const b = n => fmt.format(n || 0), filas = lineas.map(l => ({ l, x: nomPago(l.calculo, p.tasa) }));
   const S = f => filas.reduce((a, r) => a + (typeof f === 'function' ? f(r.x) : r.x[f]), 0);
-  const cols = ['ley', 'ticket', 'juridica', 'comp', 'compBs', 'trasl', 'traslBs', 'extra', 'extraBs', 'otros', 'otrosBs', 'desc', 'descBs', 'personal', 'personalBs', 'totalUsd', 'totalBs'];
+  const cols = ['ley', 'ticket', 'juridica', 'comp', 'compBs', 'trasl', 'traslBs', 'extra', 'extraBs', 'otros', 'otrosBs', 'desc', 'descBs', 'personal', 'personalBs', 'fis', 'fisBs', 'totalUsd', 'totalBs'];
   const nombre = r => `<td>${esc(r.l.t.centro || '')}</td><td>${esc(nomNombre(r.l.t))}</td><td>${esc(r.l.t.cedula)}</td>`;
   return `<div style="page-break-after:always"><h2>Relación de nómina · ${NOM_GRUPO_CORTO[p.grupo]} · ${esc(titulo || 'Todas las tiendas')} · ${fechaLarga(p.desde)} al ${fechaLarga(p.hasta)}</h2>
     <p>Fecha de pago ${fechaLarga(p.fecha_pago)} · Tasa BCV ${b(p.tasa)} · ${filas.length} trabajadores</p>
-    <table class="rel"><thead><tr><th colspan="5"></th><th colspan="3" class="centro">CUENTA JURÍDICA (Bs)</th><th colspan="12" class="centro">CUENTA PERSONAL</th><th colspan="2" class="centro">TOTAL</th></tr>
+    <table class="rel"><thead><tr><th colspan="5"></th><th colspan="3" class="centro">CUENTA JURÍDICA (Bs)</th><th colspan="12" class="centro">CUENTA PERSONAL</th><th colspan="2" class="centro">TRANSPORTE FÍSICO (Bs. efectivo)</th><th colspan="2" class="centro">TOTAL</th><th></th></tr>
       <tr><th>Centro</th><th>Trabajador</th><th>C.I.</th><th class="der">Días</th><th class="der">H. extra</th><th class="der">Neto ley Bs</th><th class="der">Cestaticket Bs</th><th class="der">Total Bs</th>
-      <th class="der">Bono complemento alim. $</th><th class="der">Bono complemento alim. Bs</th><th class="der">Bono traslados $</th><th class="der">Bono traslados Bs</th><th class="der">Bono guerra económica $</th><th class="der">Bono guerra económica Bs</th>
-      <th class="der">Otros $</th><th class="der">Otros Bs</th><th class="der">Desc. $</th><th class="der">Desc. Bs</th><th class="der">Total $</th><th class="der">Total Bs</th><th class="der">Total $</th><th class="der">Total Bs</th></tr></thead><tbody>
-    ${filas.map(r => `<tr>${nombre(r)}<td class="der">${r.x.dias}</td><td class="der">${fmtCant(r.x.hx)}</td>${cols.map(c => `<td class="der">${['totalUsd', 'totalBs', 'juridica', 'personal', 'personalBs'].includes(c) ? `<b>${b(r.x[c])}</b>` : b(r.x[c])}</td>`).join('')}</tr>`).join('')}
-    <tr class="tot"><td colspan="5">TOTALES</td>${cols.map(c => `<td class="der">${b(S(c))}</td>`).join('')}</tr></tbody></table>
-    <p class="grande">Cuenta jurídica: Bs. ${b(S('juridica'))} · Cuenta personal: $${b(S('personal'))} = Bs. ${b(S('personalBs'))} · TOTAL: $${b(S('totalUsd'))} = Bs. ${b(S('totalBs'))}</p>
+      <th class="der">Bono complemento alim. $</th><th class="der">Bono complemento alim. Bs</th><th class="der">Bono traslados / asistencia $</th><th class="der">Bono traslados / asistencia Bs</th><th class="der">Bono guerra económica $</th><th class="der">Bono guerra económica Bs</th>
+      <th class="der">Otros $</th><th class="der">Otros Bs</th><th class="der">Desc. $</th><th class="der">Desc. Bs</th><th class="der">Total $</th><th class="der">Total Bs</th><th class="der">$</th><th class="der">Bs</th><th class="der">Total $</th><th class="der">Total Bs</th><th>Observaciones</th></tr></thead><tbody>
+    ${filas.map(r => `<tr>${nombre(r)}<td class="der">${fmtCant(r.x.dias)}</td><td class="der">${fmtCant(r.x.hx)}</td>${cols.map(c => `<td class="der">${['totalUsd', 'totalBs', 'juridica', 'personal', 'personalBs'].includes(c) ? `<b>${b(r.x[c])}</b>` : b(r.x[c])}</td>`).join('')}<td>${esc(r.x.obs)}</td></tr>`).join('')}
+    <tr class="tot"><td colspan="5">TOTALES</td>${cols.map(c => `<td class="der">${b(S(c))}</td>`).join('')}<td></td></tr></tbody></table>
+    <p class="grande">Cuenta jurídica: Bs. ${b(S('juridica'))} · Cuenta personal: $${b(S('personal'))} = Bs. ${b(S('personalBs'))} ${S('fis') ? ` · Transporte físico en efectivo: Bs. ${b(S('fisBs'))}` : ''} · TOTAL: $${b(S('totalUsd'))} = Bs. ${b(S('totalBs'))}</p>
     <h3>Desglose de pagos (Bs)</h3>
     <table class="rel"><thead><tr><th>Centro</th><th>Trabajador</th><th>C.I.</th>${NOM_DESGLOSE.map(t => `<th class="der">${t}</th>`).join('')}<th class="der">TOTAL A PAGAR EN BS</th></tr></thead><tbody>
     ${filas.map(r => `<tr>${nombre(r)}${r.x.d.map(v => `<td class="der">${b(v)}</td>`).join('')}<td class="der"><b>${b(r.x.totalBs)}</b></td></tr>`).join('')}
@@ -3028,14 +3039,14 @@ function nomRelacionElegir(p, lineas) {
     const partes = c === '__todas' ? [nomRelacionHTML(p, lineas, 'Todas las tiendas')] : c === '__cada' ? centros.map(x => nomRelacionHTML(p, de(x), x)) : [nomRelacionHTML(p, de(c), c)];
     nomImprimir(partes, 'Relación de nómina' + (c.startsWith('__') ? '' : ' ' + c), true); });
   r.querySelector('#rc-xlsx').onclick = () => {
-    const cab = ['Centro', 'Trabajador', 'Cédula', 'Días', 'H. extra', 'Neto ley Bs', 'Cestaticket Bs', 'Cuenta jurídica Bs', 'Bono complemento alimentación $', 'Bono complemento alimentación Bs', 'Bono traslados $', 'Bono traslados Bs',
-      'Bono guerra económica $', 'Bono guerra económica Bs', 'Otros $', 'Otros Bs', 'Descuentos $', 'Descuentos Bs', 'Cuenta personal $', 'Cuenta personal Bs', 'Total $', 'Total Bs', ...NOM_DESGLOSE, 'TOTAL A PAGAR EN BS'];
-    const cols = ['dias', 'hx', 'ley', 'ticket', 'juridica', 'comp', 'compBs', 'trasl', 'traslBs', 'extra', 'extraBs', 'otros', 'otrosBs', 'desc', 'descBs', 'personal', 'personalBs', 'totalUsd', 'totalBs'];
+    const cab = ['Centro', 'Trabajador', 'Cédula', 'Días', 'H. extra', 'Neto ley Bs', 'Cestaticket Bs', 'Cuenta jurídica Bs', 'Bono complemento alimentación $', 'Bono complemento alimentación Bs', 'Bono traslados / asistencia $', 'Bono traslados / asistencia Bs',
+      'Bono guerra económica $', 'Bono guerra económica Bs', 'Otros $', 'Otros Bs', 'Descuentos $', 'Descuentos Bs', 'Cuenta personal $', 'Cuenta personal Bs', 'Transporte físico $', 'Transporte físico Bs', 'Total $', 'Total Bs', ...NOM_DESGLOSE, 'TOTAL A PAGAR EN BS', 'Observaciones'];
+    const cols = ['dias', 'hx', 'ley', 'ticket', 'juridica', 'comp', 'compBs', 'trasl', 'traslBs', 'extra', 'extraBs', 'otros', 'otrosBs', 'desc', 'descBs', 'personal', 'personalBs', 'fis', 'fisBs', 'totalUsd', 'totalBs'];
     const hoja = (nombre, ls) => { const xs = ls.map(l => ({ l, x: nomPago(l.calculo, p.tasa) }));
-      const fila = ({ l, x }) => [l.t.centro || '', nomNombre(l.t), l.t.cedula, ...cols.map(c => r2(x[c])), ...x.d.map(r2), r2(x.totalBs)];
+      const fila = ({ l, x }) => [l.t.centro || '', nomNombre(l.t), l.t.cedula, ...cols.map(c => r2(x[c])), ...x.d.map(r2), r2(x.totalBs), x.obs];
       const tot = ['TOTALES', '', '', '', r2(xs.reduce((a, r) => a + r.x.hx, 0)), ...cols.slice(2).map(c => r2(xs.reduce((a, r) => a + r.x[c], 0))),
-        ...NOM_DESGLOSE.map((_, i) => r2(xs.reduce((a, r) => a + r.x.d[i], 0))), r2(xs.reduce((a, r) => a + r.x.totalBs, 0))]; tot._neg = true;
-      return { nombre, filas: [cab, ...xs.map(fila), tot], anchos: [12, 32, 12, 6, 8, ...cab.slice(5).map(() => 15)] }; };
+        ...NOM_DESGLOSE.map((_, i) => r2(xs.reduce((a, r) => a + r.x.d[i], 0))), r2(xs.reduce((a, r) => a + r.x.totalBs, 0)), '']; tot._neg = true;
+      return { nombre, filas: [cab, ...xs.map(fila), tot], anchos: [12, 32, 12, 6, 8, ...cab.slice(5, -1).map(() => 15), 40] }; };
     descargarExcel(`Relacion_nomina_${NOM_GRUPO_CORTO[p.grupo]}_${p.desde}_al_${p.hasta}.xlsx`.replace(/\s+/g, '_'),
       [hoja('Todas las tiendas', lineas), ...centros.map(c => hoja(c, de(c)))]); };
 }
@@ -3236,11 +3247,12 @@ async function abrirContrato(t) {
 
 // ---- Ajustes ----
 function pintarNomAjustes(c) {
-  const k = NOMD.config, v = n => fmt.format(Number(k[n]));
+  const k = NOMD.config, v = n => fmt.format(Number(k[n] ?? (n === 'bono_asistencia_usd' ? 10 : 0)));
   c.innerHTML = `<form id="f-na" class="form-caja ancho"><h4>Valores de ley y reglas</h4><div id="na-error" class="mensaje-error oculto"></div>
       <div class="rec-grid"><label class="campo"><span>Sueldo mínimo mensual (Bs.)</span><input id="a-sm" class="txt num" value="${v('sueldo_minimo_bs')}"></label>
         <label class="campo"><span>Cestaticket mensual ($)</span><input id="a-ct" class="txt num" value="${v('cestaticket_usd')}"></label>
-        <label class="campo"><span>Horas a la semana (lo demás es extra)</span><input id="a-hs" class="txt num" value="${v('horas_semana')}"></label></div>
+        <label class="campo"><span>Horas a la semana (lo demás es extra)</span><input id="a-hs" class="txt num" value="${v('horas_semana')}"></label>
+        <label class="campo"><span>Bono de asistencia fábrica $ (al completar las horas)</span><input id="a-ba" class="txt num" value="${v('bono_asistencia_usd')}"></label></div>
       <div class="rec-grid"><label class="campo"><span>IVSS %</span><input id="a-iv" class="txt num" value="${v('ivss_pct')}"></label><label class="campo"><span>RPE %</span><input id="a-rp" class="txt num" value="${v('rpe_pct')}"></label>
         <label class="campo"><span>FAOV %</span><input id="a-fa" class="txt num" value="${v('faov_pct')}"></label></div>
       <label class="interruptor"><input type="checkbox" id="a-ret" ${k.descontar_retardos ? 'checked' : ''}><span>Descontar los retardos (los minutos se descuentan al valor de la hora normal)</span></label>
@@ -3250,7 +3262,7 @@ function pintarNomAjustes(c) {
       ${NOMD.entidades.map(e => `<tr><td>${esc(e.nombre)}</td><td>${esc(e.rif || '—')}</td><td>${esc(e.direccion || '')}</td><td><button class="link" data-ee="${e.id}">Editar</button></td></tr>`).join('')}</tbody></table>
       <button class="link" id="na-ent">+ Empresa</button></section>`;
   c.querySelector('#f-na').onsubmit = async e => { e.preventDefault();
-    const p = { sueldo_minimo_bs: leerNum($('a-sm').value), cestaticket_usd: leerNum($('a-ct').value), horas_semana: leerNum($('a-hs').value), ivss_pct: leerNum($('a-iv').value),
+    const p = { sueldo_minimo_bs: leerNum($('a-sm').value), cestaticket_usd: leerNum($('a-ct').value), horas_semana: leerNum($('a-hs').value), bono_asistencia_usd: leerNum($('a-ba').value), ivss_pct: leerNum($('a-iv').value),
       rpe_pct: leerNum($('a-rp').value), faov_pct: leerNum($('a-fa').value), descontar_retardos: $('a-ret').checked };
     if (DEMO) { Object.assign(DX.nom.config, p); guardarDemo(); toast('Ajustes guardados'); return pintarNomina(); }
     try { await rpc('pos_nom_config_guardar', { p }); toast('Ajustes guardados'); nomRefrescar(); } catch (x) { toast(x.message, true); } };
@@ -3393,6 +3405,13 @@ function calcLiquidacion(t, o) {
     mesesAniv, vacFrac, bonoFrac, mesesUtil, utilDias, utilMonto, conceptos, asignaciones, anticipos, neto: r2(asignaciones - anticipos),
     vacCompletas: { dias: diasVac, bono: diasBono, monto: r2((diasVac + diasBono) * diario) } };
 }
+function calcUtilidades(t, pago, tasa, cfg = NOMD.config) {
+  const a = antiguedad(t.fecha_ingreso, pago), dias = a.anios >= 1 ? 360 : 30 * a.meses + a.dias, diasUtil = dias * 30 / 360;
+  const diario = Number(cfg.sueldo_minimo_bs) / 30, leyBs = (diario * 15 / 360 + diario) * diasUtil, ded = leyBs * 0.005, netoBs = leyBs - ded;
+  const leyUsd = tasa > 0 ? netoBs / tasa : 0, base = t.utilidades_base_usd != null ? Number(t.utilidades_base_usd) : Number(t.paquete_mensual_usd || 0);
+  const comp = base / 30 * diasUtil, totalUsd = leyUsd + comp;
+  return { dias, diasUtil, diario, leyBs: r2(leyBs), ded: r2(ded), netoBs: r2(netoBs), leyUsd: r2(leyUsd), base, comp: r2(comp), compBs: r2(comp * tasa), totalUsd: r2(totalUsd), totalBs: r2(netoBs + comp * tasa) };
+}
 const liqMon = (S0, n) => S0.mon === 'Bs' ? 'Bs. ' + fmt.format(n) : usd(n);
 
 function pintarLiquidaciones(c) {
@@ -3406,24 +3425,41 @@ function pintarLiquidaciones(c) {
   const enlazarBase = () => { k.querySelector('#lq-base').onchange = e => { LIQ.base = e.target.value; pintarLiquidaciones(c); };
     if (k.querySelector('#lq-tk')) k.querySelector('#lq-tk').onchange = e => { LIQ.ticket = e.target.checked; pintarLiquidaciones(c); }; };
   if (LIQ.vista === 'utilidades') {
-    const corte = LIQ.anio + '-12-31';
+    // Igual al Excel "UTILIDADES 2026" de Katherine (04/12/2026): días = 30 × meses + días hasta la fecha de pago (360 con 1 año o más);
+    // días de utilidades = días × 30/360; ley = (diario + diario × 15/360) × días, menos 0,5 %, en Bs ÷ tasa; bono complemento = base mensual $ ÷ 30 × días.
+    LIQ.pago = LIQ.pago && LIQ.pago.slice(0, 4) === String(LIQ.anio) ? LIQ.pago : LIQ.anio + '-12-15';
+    LIQ.tasaU = LIQ.tasaU || NOMD.tasa || 0;
+    const corte = LIQ.pago, tasa = Number(LIQ.tasaU) || 0;
     const filas = NOMD.trabajadores.filter(t => t.activo && t.fecha_ingreso && t.fecha_ingreso <= corte && t.tipo !== 'destajo')
-      .map(t => ({ t, x: calcLiquidacion(t, { corte, base: LIQ.base, ticket: LIQ.ticket }) })).filter(f => !f.x.error)
+      .map(t => ({ t, x: calcUtilidades(t, corte, tasa) }))
       .sort((a, b) => (a.t.centro || '').localeCompare(b.t.centro || '') || nomNombre(a.t).localeCompare(nomNombre(b.t)));
-    const sinFecha = NOMD.trabajadores.filter(t => t.activo && !t.fecha_ingreso);
-    const tot = r2(filas.reduce((a, f) => a + f.x.utilMonto, 0)), S0 = liqSueldo({}, LIQ.base, LIQ.ticket);
-    k.innerHTML = `<div class="adm-barra">${baseSel}<label class="campo" style="margin:0"><span>Año</span><input id="lq-anio" class="txt num" value="${LIQ.anio}" style="max-width:80px"></label>
-        <p>Utilidades = <b>${cfg.utilidades_dias || 30} días de sueldo por año</b>, proporcional a los meses completos trabajados en el año.</p><span class="espacio"></span><button class="btn btn-sec" id="lq-xls">Copiar para Excel</button></div>
-      <table class="tabla-simple num"><thead><tr><th>Trabajador</th><th>Centro</th><th>Ingreso</th><th class="der">Meses</th><th class="der">Días</th><th class="der">Sueldo diario</th><th class="der">Bono de diciembre</th></tr></thead><tbody>
-      ${filas.map(f => `<tr><td>${esc(nomNombre(f.t))}</td><td>${esc(f.t.centro || '')}</td><td>${fechaCorta(f.t.fecha_ingreso)}</td><td class="der">${f.x.mesesUtil}</td><td class="der">${fmtCant(f.x.utilDias)}</td>
-        <td class="der">${liqMon(f.x.S0, f.x.diario)}</td><td class="der"><b>${liqMon(f.x.S0, f.x.utilMonto)}</b></td></tr>`).join('')}
-      <tr class="total"><td colspan="6">Total (${filas.length} trabajadores)</td><td class="der">${liqMon(S0, tot)}</td></tr></tbody></table>
+    const sinFecha = NOMD.trabajadores.filter(t => t.activo && !t.fecha_ingreso && t.tipo !== 'destajo');
+    const T = kk => r2(filas.reduce((a, f) => a + f.x[kk], 0));
+    let centro = null;
+    k.innerHTML = `<div class="adm-barra"><label class="campo" style="margin:0"><span>Año</span><input id="lq-anio" class="txt num" value="${LIQ.anio}" style="max-width:80px"></label>
+        <label class="campo" style="margin:0"><span>Fecha de pago</span><input id="lq-pago" type="date" class="txt" value="${corte}"></label>
+        <label class="campo" style="margin:0"><span>Tasa BCV</span><input id="lq-tasa" class="txt num" value="${fmt.format(tasa)}" style="max-width:100px"></label>
+        <span class="espacio"></span><button class="btn btn-sec" id="lq-xls">Copiar para Excel</button></div>
+      <p class="ayuda">Como el Excel de utilidades: días trabajados hasta la fecha de pago (con 1 año o más = 360), días de utilidades = días × 30 ÷ 360.
+        <b>Ley</b>: (sueldo diario Bs. ${fmt.format(cfg.sueldo_minimo_bs / 30)} + alícuota de bono vacacional 15/360) × días, menos 0,5 %. <b>Bono complemento</b>: la base mensual en $ de cada persona ÷ 30 × días (se cambia en la columna; vacía = su paquete).</p>
+      <div class="tabla-scroll"><table class="tabla-simple num"><thead><tr><th>Trabajador</th><th>Ingreso</th><th class="der">Días laborados</th><th class="der">Días utilidades</th><th class="der">Ley Bs</th><th class="der">Deducción 0,5 %</th><th class="der">Neto ley Bs</th><th class="der">Ley $</th>
+        <th class="der">Base complemento $/mes</th><th class="der">Bono complemento $</th><th class="der">Total $</th><th class="der">Total Bs</th></tr></thead><tbody>
+      ${filas.map(f => (f.t.centro !== centro ? (centro = f.t.centro, `<tr class="nm-centro"><td colspan="12">${esc(centro || 'Sin centro')}</td></tr>`) : '') + `<tr><td>${esc(nomNombre(f.t))}</td><td>${fechaCorta(f.t.fecha_ingreso)}</td>
+        <td class="der">${fmtCant(f.x.dias)}</td><td class="der">${fmtCant(f.x.diasUtil)}</td><td class="der">${fmt.format(f.x.leyBs)}</td><td class="der">${fmt.format(f.x.ded)}</td><td class="der">${fmt.format(f.x.netoBs)}</td><td class="der">${usd(f.x.leyUsd)}</td>
+        <td class="der"><input class="txt num lq-base" data-t="${f.t.id}" value="${f.t.utilidades_base_usd != null ? fmt.format(f.t.utilidades_base_usd) : ''}" placeholder="${fmt.format(f.x.base)}" style="width:80px"></td>
+        <td class="der">${usd(f.x.comp)}</td><td class="der"><b>${usd(f.x.totalUsd)}</b></td><td class="der">${fmt.format(f.x.totalBs)}</td></tr>`).join('')}
+      <tr class="total"><td colspan="4">Total (${filas.length} trabajadores)</td><td class="der">${fmt.format(T('leyBs'))}</td><td class="der">${fmt.format(T('ded'))}</td><td class="der">${fmt.format(T('netoBs'))}</td><td class="der">${usd(T('leyUsd'))}</td><td></td><td class="der">${usd(T('comp'))}</td><td class="der">${usd(T('totalUsd'))}</td><td class="der">${fmt.format(T('totalBs'))}</td></tr></tbody></table></div>
       ${sinFecha.length ? `<p class="ayuda">⚠️ Sin fecha de ingreso (no se calculan): ${sinFecha.map(t => esc(nomNombre(t))).join(', ')}. Se carga en Trabajadores → Editar.</p>` : ''}
-      <p class="ayuda">Los trabajadores a destajo no salen aquí. ${LIQ.base === 'ley' && NOMD.tasa ? `Con la tasa de hoy (${fmt.format(NOMD.tasa)}) el total es ${usd(tot / NOMD.tasa)}.` : ''}</p>`;
-    enlazarBase();
+      <p class="ayuda">Los trabajadores a destajo no salen aquí.</p>`;
     k.querySelector('#lq-anio').onchange = e => { const a = parseInt(e.target.value, 10); if (a > 2000) { LIQ.anio = a; pintarLiquidaciones(c); } };
-    k.querySelector('#lq-xls').onclick = () => copiarTexto(tsv(['Trabajador', 'Cédula', 'Centro', 'Ingreso', 'Meses', 'Días', 'Sueldo diario', 'Bono de diciembre'],
-      filas.map(f => [nomNombre(f.t), f.t.cedula, f.t.centro || '', f.t.fecha_ingreso, f.x.mesesUtil, numXls(f.x.utilDias), numXls(f.x.diario), numXls(f.x.utilMonto)])));
+    k.querySelector('#lq-pago').onchange = e => { if (e.target.value) { LIQ.pago = e.target.value; LIQ.anio = Number(e.target.value.slice(0, 4)); pintarLiquidaciones(c); } };
+    k.querySelector('#lq-tasa').onchange = e => { const v = leerNum(e.target.value); if (v > 0) { LIQ.tasaU = v; pintarLiquidaciones(c); } };
+    k.querySelectorAll('.lq-base').forEach(i => i.onchange = async () => { const t = NOMD.trabajadores.find(z => z.id === Number(i.dataset.t)), v = i.value.trim() === '' ? null : r2(leerNum(i.value));
+      try { if (!DEMO) await rpc('pos_nom_utilidades_base', { p_id: t.id, p_monto: v }); else { DX.nom.trabajadores.find(z => z.id === t.id).utilidades_base_usd = v; guardarDemo(); }
+        t.utilidades_base_usd = v; toast('Guardado'); pintarLiquidaciones(c); } catch (e) { toast(e.message, true); } });
+    k.querySelector('#lq-xls').onclick = () => copiarTexto(tsv(['Centro', 'Trabajador', 'Cédula', 'Ingreso', 'Fecha de pago', 'Días laborados', 'Días utilidades', 'Sueldo mensual Bs', 'Diario Bs', 'Ley Bs', 'Deducción 0,5 %', 'Neto ley Bs', 'Ley $', 'Base complemento $', 'Bono complemento $', 'Bono complemento Bs', 'Total $', 'Total Bs'],
+      filas.map(f => [f.t.centro || '', nomNombre(f.t), f.t.cedula, f.t.fecha_ingreso, corte, f.x.dias, numXls(f.x.diasUtil), numXls(cfg.sueldo_minimo_bs), numXls(f.x.diario), numXls(f.x.leyBs), numXls(f.x.ded), numXls(f.x.netoBs), numXls(f.x.leyUsd),
+        numXls(f.x.base), numXls(f.x.comp), numXls(f.x.compBs), numXls(f.x.totalUsd), numXls(f.x.totalBs)])));
     return;
   }
   LIQ.tid = LIQ.tid || ts[0]?.id;
@@ -3754,7 +3790,7 @@ function pintarBonActividades(k) {
     <table class="tabla-simple num"><thead><tr><th>#</th><th>Actividad</th><th class="der">% que vale</th><th>Activa</th><th></th></tr></thead><tbody>
     ${as.map(a => `<tr class="${a.activo ? '' : 'apagado'}"><td><input class="txt num ba-ord" data-a="${a.id}" value="${a.orden}" style="max-width:50px"></td><td><input class="txt ba-nom" data-a="${a.id}" value="${esc(a.nombre)}"></td>
       <td class="der"><input class="txt num ba-peso" data-a="${a.id}" value="${fmtCant(Number(a.peso))}" style="max-width:70px"></td>
-      <td><input type="checkbox" class="ba-act" data-a="${a.id}" ${a.activo ? 'checked' : ''}></td><td><button class="btn btn-sec ba-g" data-a="${a.id}">Guardar</button></td></tr>`).join('')
+      <td><input type="checkbox" class="ba-act" data-a="${a.id}" ${a.activo ? 'checked' : ''}></td><td><button class="btn btn-sec ba-g" data-a="${a.id}">Guardar</button> <button class="btn btn-sec ba-x" data-a="${a.id}" title="Eliminar esta actividad">🗑 Eliminar</button></td></tr>`).join('')
       || '<tr><td colspan="5" class="vacio">Todavía no hay actividades para esta función.</td></tr>'}
     <tr class="total"><td></td><td><b>Suma de las activas</b></td><td class="der"><b class="${Math.abs(suma - 100) < 0.01 ? '' : 'texto-error'}">${fmtCant(suma)} %</b></td><td colspan="2">${Math.abs(suma - 100) < 0.01 || !as.length ? '' : '⚠️ no suman 100 % (igual se calcula sobre lo que sumen)'}</td></tr></tbody></table>
     <form id="ba-nueva" class="adm-barra" style="margin-top:10px"><input id="ba-n" class="txt" placeholder="Nueva actividad de ${FUNCIONES[BON.funcion]}" style="flex:1">
@@ -3769,6 +3805,12 @@ function pintarBonActividades(k) {
     toast('Guardado'); pintarBonActividades(k); };
   k.querySelectorAll('.ba-g').forEach(b => b.onclick = () => { const id = Number(b.dataset.a), v = s => k.querySelector(`${s}[data-a="${id}"]`);
     guardando(b, () => guardar({ id, funcion: BON.funcion, nombre: limpiar(v('.ba-nom').value), peso: leerNum(v('.ba-peso').value), orden: parseInt(v('.ba-ord').value) || 0, activo: v('.ba-act').checked })); });
+  // Eliminar (04/12/2026, Katherine): para las que ya no aplican; inactivar sigue para las que se quieren guardar
+  k.querySelectorAll('.ba-x').forEach(b => b.onclick = () => { const id = Number(b.dataset.a), a = bonActs().find(x => x.id === id);
+    if (!confirm(`¿Eliminar "${a?.nombre}"? Ya no saldrá en la evaluación. (Las evaluaciones de días anteriores se quedan como estaban.) Si solo quieres dejar de usarla un tiempo, quítale la marca de "Activa".`)) return;
+    guardando(b, async () => { if (DEMO) { DX.bon.actividades = DX.bon.actividades.filter(x => x.id !== id); guardarDemo(); }
+      else { await rpc('pos_eval_actividad_borrar', { p_id: id }); await cargarBonActividades(); }
+      toast('Actividad eliminada'); pintarBonActividades(k); }); });
   k.querySelector('#ba-nueva').onsubmit = e => { e.preventDefault();
     guardando(k.querySelector('#ba-nueva button'), () => guardar({ funcion: BON.funcion, nombre: limpiar($('ba-n').value), peso: leerNum($('ba-p').value) })); };
 }
