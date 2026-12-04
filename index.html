@@ -3429,7 +3429,7 @@ function pintarLiquidaciones(c) {
     // Igual al Excel "UTILIDADES 2026" de Katherine (04/12/2026): días = 30 × meses + días hasta la fecha de pago (360 con 1 año o más);
     // días de utilidades = días × 30/360; ley = (diario + diario × 15/360) × días, menos 0,5 %, en Bs ÷ tasa; bono complemento = base mensual $ ÷ 30 × días.
     LIQ.pago = LIQ.pago && LIQ.pago.slice(0, 4) === String(LIQ.anio) ? LIQ.pago : LIQ.anio + '-12-15';
-    LIQ.tasaU = LIQ.tasaU || NOMD.tasa || 0;
+    try { LIQ.tasaU = LIQ.tasaU || Number(localStorage.getItem('pos_util_tasa')) || 0; } catch (e) {} LIQ.tasaU = LIQ.tasaU || NOMD.tasa || 0;
     const corte = LIQ.pago, tasa = Number(LIQ.tasaU) || 0;
     const filas = NOMD.trabajadores.filter(t => t.activo && t.fecha_ingreso && t.fecha_ingreso <= corte && t.tipo !== 'destajo')
       .map(t => ({ t, x: calcUtilidades(t, corte, tasa) }))
@@ -3454,7 +3454,7 @@ function pintarLiquidaciones(c) {
       <p class="ayuda">Los trabajadores a destajo no salen aquí.</p>`;
     k.querySelector('#lq-anio').onchange = e => { const a = parseInt(e.target.value, 10); if (a > 2000) { LIQ.anio = a; pintarLiquidaciones(c); } };
     k.querySelector('#lq-pago').onchange = e => { if (e.target.value) { LIQ.pago = e.target.value; LIQ.anio = Number(e.target.value.slice(0, 4)); pintarLiquidaciones(c); } };
-    k.querySelector('#lq-tasa').onchange = e => { const v = leerNum(e.target.value); if (v > 0) { LIQ.tasaU = v; pintarLiquidaciones(c); } };
+    k.querySelector('#lq-tasa').onchange = e => { const v = leerNum(e.target.value); if (v > 0) { LIQ.tasaU = v; try { localStorage.setItem('pos_util_tasa', v); } catch (z) {} pintarLiquidaciones(c); } };
     k.querySelectorAll('.lq-base').forEach(i => i.onchange = async () => { const t = NOMD.trabajadores.find(z => z.id === Number(i.dataset.t)), v = i.value.trim() === '' ? null : r2(leerNum(i.value));
       try { if (!DEMO) await rpc('pos_nom_utilidades_base', { p_id: t.id, p_monto: v }); else { DX.nom.trabajadores.find(z => z.id === t.id).utilidades_base_usd = v; guardarDemo(); }
         t.utilidades_base_usd = v; toast('Guardado'); pintarLiquidaciones(c); } catch (e) { toast(e.message, true); } });
