@@ -2987,7 +2987,8 @@ function nomReciboHTML(t, p, d, k) {
       <tr class="tot"><td>Neto a pagar de ley</td><td></td><td></td><td class="der">Bs. ${b(k.ley_neto_bs)}</td></tr></table>
     <h3>2. Cestaticket</h3><table>${fila(`Cestaticket $${b(NOMD.config.cestaticket_usd)} al mes`, fmtCant(k.dias_pagados), '$' + b(k.ticket_usd), 'Bs. ' + b(k.ticket_bs))}</table>
     <p class="nota">${CLAUSULA_CESTATICKET}</p>
-    <p class="grande">TOTAL A RECIBIR: Bs. ${b(k.juridica_bs)}</p>`}
+    <h3>3. Bono complemento alimentación</h3><table>${fila('Bono complemento alimentación', fmtCant(k.dias_pagados), '$' + b(k.complemento), 'Bs. ' + b(k.complemento * p.tasa))}</table>
+    ${(() => { const usdT = r2(k.ley_neto_bs / p.tasa + k.ticket_usd + k.complemento); return `<p class="grande">TOTAL A RECIBIR: $${b(usdT)} (Bs. ${b(r2(k.juridica_bs + k.complemento * p.tasa))})</p>`; })()}`}
     ${k.faltas && !k.por_horas ? `<p class="nota">Ausencias: ${k.faltas} día(s) no pagados</p>` : ''}${d.obs ? `<p><b>Observaciones:</b> ${esc(d.obs)}</p>` : ''}
     <div class="firma"><span>Recibí conforme: ______________________</span><span>C.I.: ______________</span></div></div>`;
 }
