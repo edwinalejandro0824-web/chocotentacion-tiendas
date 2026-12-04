@@ -3472,7 +3472,8 @@ function pintarLiquidaciones(c) {
     <div class="kpis"><div class="kpi"><span>Antigüedad</span><b class="num" style="font-size:20px">${textoAnt(x.ant)}</b><i>desde ${fechaLarga(t.fecha_ingreso)}</i></div>
       <div class="kpi"><span>Sueldo mensual</span><b class="num">${M(x.S0.mensual)}</b><i>diario ${M(x.diario)}</i></div>
       <div class="kpi"><span>Salario integral diario</span><b class="num">${M(x.integral)}</b><i>+ utilidades ${M(x.alUtil)} + bono vac. ${M(x.alBono)}</i></div>
-      <div class="kpi"><span>Bono de diciembre ${LIQ.corte.slice(0, 4)}</span><b class="num">${M(x.utilMonto)}</b><i>${fmtCant(x.utilDias)} días (${x.mesesUtil} meses)</i></div></div>
+      ${(() => { const anio = LIQ.corte.slice(0, 4), tU = Number(LIQ.tasaU || (() => { try { return localStorage.getItem('pos_util_tasa'); } catch (e) { return 0; } })() || NOMD.tasa || 0), u = calcUtilidades(t, anio + '-12-15', tU);
+        return `<div class="kpi"><span>Bono de diciembre ${anio} (como el Excel)</span><b class="num">${usd(u.totalUsd)}</b><i>${fmtCant(u.dias)} días laborados → ${fmtCant(u.diasUtil)} días de utilidades · pago 15/12</i></div>`; })()}</div>
     <div class="dos-col"><section class="graf"><h4>Vacaciones (cuando le toquen)</h4><table class="tabla-simple num"><tbody>
         <tr><td>Días de disfrute (15 + 1 por año)</td><td class="der">${x.diasVac} días hábiles</td><td class="der">${M(x.diasVac * x.diario)}</td></tr>
         <tr><td>Bono vacacional (15 + 1 por año, máx. 30)</td><td class="der">${x.diasBono} días</td><td class="der">${M(x.diasBono * x.diario)}</td></tr>
