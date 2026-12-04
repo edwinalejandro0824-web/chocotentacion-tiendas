@@ -5434,12 +5434,18 @@ function pintarProduccion(ic, t, optsIns) {
   const hechosHoy = DX.movs.filter(m => m.tienda_id === t && m.tipo === 'produccion' && diaVE(m.fecha) === hoy);
   ic.innerHTML = `<form id="f-prod" class="form-caja"><h4>Registrar producción</h4>
       <p class="ayuda"><b>Galletas:</b> 1) hacer bolitas: baja la materia prima (harina, chispas…) y suben las bolitas congeladas; 2) hornear: bajan bolitas y suben galletas horneadas.<br>
-      <b>Sirope de chocolate:</b> se diluye el chocolate con aceite: escribe cuánto sirope salió y cuánto chocolate y aceite usaste; baja eso y sube el sirope.</p>
+      <b>Chocolate:</b> para registrar el aceite que le echan al diluirlo, usa el cuadro "🍫 Diluir chocolate" de abajo.</p>
       <div id="pr-error" class="mensaje-error oculto"></div>
       <label class="campo"><span>¿Qué hiciste? *</span><select id="pr-sal" class="sel"><option value="">Elige…</option>${grupo('en_proceso', 'Preparaciones (masa de galletas que queda congelada…)')}${grupo('terminado', 'Productos listos (hornear galletas, diluir chocolate…)')}</select></label>
       <div class="dos-campos"><label class="campo"><span>¿Cuánto salió? *</span><input id="pr-cant" class="txt num" inputmode="decimal" placeholder="Ej. 40"></label>
         <label class="campo"><span>Nota</span><input id="pr-nota" class="txt" placeholder="Opcional"></label></div>
       <div id="pr-prev"></div>
+      <button class="btn btn-primario">Registrar</button></form>
+    <form id="f-dil" class="form-caja"><h4>🍫 Diluir chocolate</h4>
+      <p class="ayuda">Escribe cuánto aceite le echaste al chocolate. Baja ese aceite y el "Chocolate para diluir" sube en lo mismo (ej.: 1 kg de chocolate + 200 g de aceite = 1,2 kg). Las ventas lo siguen descontando solas.</p>
+      <div id="dl-error" class="mensaje-error oculto"></div>
+      <div class="dos-campos"><label class="campo"><span>Aceite que le echaste (g) *</span><input id="dl-ac" class="txt num" inputmode="decimal" placeholder="Ej. 200"></label>
+        <label class="campo"><span>Nota</span><input id="dl-nota" class="txt" placeholder="Opcional"></label></div>
       <button class="btn btn-primario">Registrar</button></form>
     <section class="graf"><h4>Hoy en ${esc(S.tienda.nombre)}</h4>${hechosHoy.length ? `<table class="tabla-simple num"><tbody>${hechosHoy.slice().reverse().map(m => `<tr><td>${new Date(m.fecha).toLocaleTimeString('es-VE', { timeZone: 'America/Caracas', hour: '2-digit', minute: '2-digit' })}</td><td>${esc(m.nota || '')}</td><td>${esc(m.usuario || '')}</td></tr>`).join('')}</tbody></table>` : '<p class="vacio">Todavía no se ha producido nada hoy.</p>'}</section>
     <section class="graf"><div class="adm-barra"><h4 style="margin:0">Recetas de producción (lo que lleva 1 unidad)</h4><span class="espacio"></span>
@@ -5479,6 +5485,18 @@ function pintarProduccion(ic, t, optsIns) {
     s.costo_usd = Math.round(((antes * s.costo_usd) + total) / (antes + n) * 1e6) / 1e6;
     moverStock(t, s.id, n, 'produccion', txt); Object.assign(DX.movs.at(-1), { costo_total: r2(total) });
     guardarDemo(); pintarChipStock(); toast(`Listo: ${fmtCant(n)} ${s.nombre}`); pintarAdmInventario(); };
+  $('f-dil').onsubmit = async e => { e.preventDefault();
+    const err = m => { $('dl-error').textContent = m; $('dl-error').classList.remove('oculto'); };
+    const g = leerNum($('dl-ac').value), nota = limpiar($('dl-nota').value);
+    if (!(g > 0)) return err('Escribe cuánto aceite le echaste');
+    const ac = DX.insumos.find(i => (i.nombre || '').toLowerCase() === 'aceite'), ch = DX.insumos.find(i => (i.nombre || '').toLowerCase() === 'chocolate para diluir');
+    if (!ac || !ch) return err('No encuentro los insumos Aceite y Chocolate para diluir');
+    if (!DEMO) return guardando($('f-dil').querySelector('.btn-primario'), async () => {
+      await rpc('pos_diluir_chocolate', { p_clave: A.clave, p_tienda: t, p_aceite: g, p_nota: nota || null });
+      toast(`Listo: ${fmtCant(g)} g de aceite al chocolate`); refrescarAdmin(); }, err);
+    const txt = 'Chocolate diluido con ' + fmtCant(g) + ' g de aceite' + (nota ? ' · ' + nota : '');
+    moverStock(t, ac.id, -g, 'consumo_produccion', txt); moverStock(t, ch.id, g, 'produccion', txt);
+    guardarDemo(); pintarChipStock(); toast(`Listo: ${fmtCant(g)} g de aceite al chocolate`); pintarAdmInventario(); };
   ic.querySelectorAll('[data-rp]').forEach(b => b.onclick = () => editarRecetaProduccion(DX.insumos.find(i => i.id === Number(b.dataset.rp)), optsIns, t));
 }
 function editarRecetaProduccion(s, optsIns, t) {
