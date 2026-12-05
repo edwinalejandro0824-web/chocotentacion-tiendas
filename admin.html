@@ -324,6 +324,7 @@
   .tabla-scroll{overflow-x:auto;max-width:100%}
   .nm-tabla td,.nm-tabla th{padding:4px 5px;white-space:nowrap} .nm-tabla .txt{padding:5px 6px;min-height:0;font-size:13px}
   .nm-tabla tr.nm-centro td{background:var(--crema,#f6efe6);font-weight:700;padding-top:8px}
+  .nm-tabla .nm-tot{background:#fff7ec}
   .nt-horario{display:grid;grid-template-columns:repeat(7,1fr);gap:6px} .nt-horario label{display:grid;gap:2px;text-align:center}
   .sel:focus,.txt:focus{border-color:var(--naranja)}
   .tabla-simple{width:100%;border-collapse:collapse;font-size:14px;background:var(--papel);border-radius:12px;overflow:hidden;margin-top:8px}
@@ -2863,6 +2864,7 @@ function pintarNomPeriodo(c) {
   const filas = lineas.map(l => { const d = l.datos, k = l.calculo, cab = l.t.centro !== centro ? (centro = l.t.centro, `<tr class="nm-centro"><td colspan="${quinc ? 10 : 19}">${esc(centro || 'Sin centro')}</td></tr>`) : '';
     return cab + `<tr data-fila="${l.id}"><td><button class="link" data-rec="${l.id}">${esc(nomNombre(l.t))}</button>${cerrada ? '' : ` <button class="quitar" data-nq="${l.id}" title="Quitar de esta nómina">✕</button>`}<br><span class="ayuda">${esc(l.t.cargo || '')}${l.t.tipo === 'destajo' ? ' · a destajo' : ''}</span></td>
       ${quinc ? '' : (d.horas || []).map((h, i) => `<td>${inp(l, 'h' + i, h, 44)}</td>`).join('') + `<td class="der" data-o="horas">${fmtCant(k.horas_total)}</td>`}
+      <td class="der nm-tot" data-o="total"><b>${usd(k.total_usd)}</b><br><span class="ayuda">${ves(k.total_bs)}</span>${k.por_horas ? `<br><span class="ayuda">${fmtCant(k.dias_pagados)} días</span>` : ''}</td>
       <td>${inp(l, 'faltas', d.faltas ?? '', 40, `placeholder="${k.faltas}"`)}</td>
       <td>${inp(l, 'extra_ajuste', d.extra_ajuste ?? '', 44, `placeholder="${quinc ? '0' : '+0'}"`)}${quinc ? '' : `<br><span class="ayuda" data-o="extra">${k.horas_extra ? fmtCant(k.horas_extra) + ' h' : ''}</span>`}</td>
       <td>${inp(l, 'retardo_min', d.retardo_min ?? '', 44, 'placeholder="min"')}</td>
@@ -2871,7 +2873,7 @@ function pintarNomPeriodo(c) {
       ${fab ? `<td>${inp(l, 'asistencia', d.asistencia ?? '', 52, `placeholder="${fmt.format(k.asistencia || 0)}"`)}</td><td>${inp(l, 'transporte_fisico', d.transporte_fisico ?? '', 52, 'placeholder="0"')}</td>` : ''}
       <td><button class="link" data-desc="${l.id}" ${ro}>${k.descuentos ? usd(k.descuentos) : 'Agregar'}</button>${nomSum(d.otros) ? `<br><span class="ayuda">+${usd(nomSum(d.otros))} otros</span>` : ''}</td>
       <td><input class="txt nm-in" data-l="${l.id}" data-k="obs" value="${esc(d.obs || '')}" placeholder="Motivo…" style="width:130px" ${ro}></td>
-      <td class="der" data-o="total"><b>${usd(k.total_usd)}</b><br><span class="ayuda">${ves(k.total_bs)}</span>${k.por_horas ? `<br><span class="ayuda">${fmtCant(k.dias_pagados)} días</span>` : ''}</td></tr>`; }).join('');
+</tr>`; }).join('');
   const T = k => r2(lineas.reduce((a, l) => a + (l.calculo?.[k] || 0), 0));
   c.innerHTML = `<div class="adm-barra"><button class="btn btn-sec" id="nm-volver">← Nóminas</button>
       <h4 style="margin:0">${NOM_GRUPO_CORTO[p.grupo]} · ${fechaLarga(p.desde)} al ${fechaLarga(p.hasta)}</h4>${cerrada ? '<span class="badge ok">Cerrada</span>' : '<span class="badge abierta">Abierta</span>'}
@@ -2886,8 +2888,8 @@ function pintarNomPeriodo(c) {
     <p class="ayuda">${quinc ? 'Quincenal: anota las faltas, las horas extras de la quincena y los descuentos.' : `Horas trabajadas cada día (vienen del horario). Con ${fmtCant(cfg.horas_semana)} h en la semana se paga la semana completa; con menos, se paga lo trabajado (cada ${fmtCant(cfg.horas_semana / 5)} h = 1 día) + los 2 días de descanso. Pasado de ${fmtCant(cfg.horas_semana)} h se pagan como horas extras.${fab ? ` Bono de asistencia: $${fmt.format(cfg.bono_asistencia_usd ?? 10)} a quien complete las ${fmtCant(cfg.horas_semana)} h. El transporte físico se suma al total y se entrega en bolívares en efectivo.` : ''}`}
       Lo que está en gris es lo que el sistema calcula; si escribes otro número, manda el tuyo.</p>
     <div class="tabla-scroll"><table class="tabla-simple nm-tabla"><thead><tr><th>Trabajador</th>
-      ${quinc ? '' : fechas.map(f => `<th>${DIAS_CORTOS[nomDow(f)]}<br>${f.slice(8)}</th>`).join('') + '<th class="der">Horas</th>'}
-      <th>Faltas</th><th>Extra (h)</th><th>Retardo</th><th>Bono traslados $</th>${quinc ? '<th>Bono fijo $</th>' : ''}${fab ? '<th>Bono asistencia $</th><th>Transporte físico (en Bs.) $</th>' : ''}<th>Descuentos</th><th>Observaciones</th><th class="der">Total</th></tr></thead>
+      ${quinc ? '' : fechas.map(f => `<th>${DIAS_CORTOS[nomDow(f)]}<br>${f.slice(8)}</th>`).join('') + '<th class="der">Horas</th>'}<th class="der nm-tot">Total</th>
+      <th>Faltas</th><th>Extra (h)</th><th>Retardo</th><th>Bono traslados $</th>${quinc ? '<th>Bono fijo $</th>' : ''}${fab ? '<th>Bono asistencia $</th><th>Transporte físico (en Bs.) $</th>' : ''}<th>Descuentos</th><th>Observaciones</th></tr></thead>
       <tbody>${filas || `<tr><td colspan="16" class="vacio">No hay trabajadores en esta nómina.</td></tr>`}</tbody></table></div>`;
   $('nm-volver').onclick = () => { NOM.periodoId = null; NOMP = null; DEMO ? pintarNomina() : nomRefrescar(); };
   c.querySelectorAll('.nm-in').forEach(i => i.onchange = () => {
