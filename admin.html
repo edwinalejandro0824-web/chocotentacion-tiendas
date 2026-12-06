@@ -5716,7 +5716,7 @@ function engancharPagos(r, lista, despues) {
 }
 // pagar una factura de proveedor
 function pagarFactura(f, despues) {
-  const pr = DX.proveedores.find(x => x.id === f.proveedor_id), saldo = saldoFactura(f);
+  const pr = DX.proveedores.find(x => x.id === f.proveedor_id) || (f.bancos ? { nombre: f.proveedor_nombre || '', rif: f.rif || '', bancos: f.bancos } : null), saldo = saldoFactura(f);
   abrirPago({ titulo: `Pagar factura ${f.numero}`, sub: `${esc(pr?.nombre || '')}${pr?.rif ? ' · RIF ' + esc(pr.rif) : ''} · saldo <b>${usd(saldo)}</b>`, tienda: f.tienda_id,
     sugerido: saldo, maximo: saldo, ayuda: 'Se manda al balance como materia prima (y desechables, según la factura).',
     extra: pr ? `<div class="campo"><span>Datos para pagarle</span>${htmlBancos(pr, true)}</div>` : '', alAbrir: r => pr && engancharCopiarBancos(r, pr),
@@ -5726,7 +5726,9 @@ function pagarFactura(f, despues) {
 }
 function pagarCxp(c, despues) {
   const falta = r2(Math.max(c.monto_usd - (c.pagado_usd || 0), 0));
+  const qb = { nombre: c.beneficiario || '', bancos: c.bancos || [] };
   abrirPago({ titulo: `Pagar: ${c.concepto}`, sub: `${esc(c.beneficiario || '')} · ${esc(tipoBal(c.tipo_gasto_id)?.nombre || '')} · falta <b>${usd(falta)}</b>`, tienda: c.tienda_id || S.tienda.id,
+    extra: bancosProv(qb).length ? `<div class="campo"><span>Datos para pagarle</span>${htmlBancos(qb, true)}</div>` : '', alAbrir: r => engancharCopiarBancos(r, qb),
     sugerido: falta, guardar: async p => {
       if (DEMO) { c.pagos = c.pagos || []; c.pagos.push({ fecha: p.fecha, usd: p.usd, referencia: p.referencia, metodo: p.metodo, foto_data: p.foto_data, pago_id: nid() });
         c.pagado_usd = r2((c.pagado_usd || 0) + p.usd); c.estado = c.pagado_usd >= c.monto_usd * 0.98 ? 'pagada' : 'abonada'; guardarDemo(); }
@@ -6628,6 +6630,13 @@ function planDemo(hasta) {
   return [...f, ...g, ...pr].sort((a, b) => a.vence.localeCompare(b.vence) || a.tienda.localeCompare(b.tienda));
 }
 const prioridadPago = (x, hoy) => x.vence < hoy ? ['Urgente: vencido', 'mal', 0] : x.vence <= sumarDias(hoy, 3) ? ['Alta', 'abierta', 1] : ['Normal', '', 2];
+// cuentas para pagar cada renglón del plan: las que trae, o las del proveedor / de la cuenta por pagar
+function bancosPlan(x) {
+  if ((x.bancos || []).length) return bancosProv(x);
+  if (x.tipo === 'factura') { const f = (DX.facturas || []).find(z => z.id === x.id); return bancosProv((DX.proveedores || []).find(p => p.id === f?.proveedor_id)); }
+  if (x.tipo === 'gasto') return bancosProv((DX.cxp || []).find(z => z.id === x.id));
+  return [];
+}
 function datosPlan() {
   const [desde, hasta] = rangoPlan(PROV.rango), hoy = hoyVE();
   let filas = DEMO ? planDemo(hasta) : (REAL.plan || []);
@@ -6639,7 +6648,7 @@ function textoPlan(d) {
   const tot = r2(d.filas.reduce((a, x) => a + x.saldo, 0));
   const grupos = [['VENCIDO (pagar ya)', d.filas.filter(x => x.vence < d.hoy)], ...[...new Set(d.filas.filter(x => x.vence >= d.hoy).map(x => x.vence))].map(v => [fechaLarga(v), d.filas.filter(x => x.vence === v)])];
   return `*Plan de pagos ${NEGOCIO_NOMBRE}*\nDel ${fechaLarga(d.desde)} al ${fechaLarga(d.hasta)}\n\n` + grupos.filter(g => g[1].length).map(([t, xs]) =>
-    `*${t}*\n` + xs.map(x => `• ${x.tienda} · ${x.concepto}${x.beneficiario ? ' · ' + x.beneficiario : ''}: ${usd(x.saldo)}`).join('\n')).join('\n\n') + `\n\n*TOTAL: ${usd(tot)}*`;
+    `*${t}*\n` + xs.map(x => `• ${x.tienda} · ${x.concepto}${x.beneficiario ? ' · ' + x.beneficiario : ''}: ${usd(x.saldo)}` + (bancosPlan(x).length ? '\n' + textoBancosLinea(bancosPlan(x)) : '')).join('\n')).join('\n\n') + `\n\n*TOTAL: ${usd(tot)}*`;
 }
 function htmlPlanImprimir(d) {
   const tot = r2(d.filas.reduce((a, x) => a + x.saldo, 0)), tiendas = [...new Set(d.filas.map(x => x.tienda))];
@@ -6650,7 +6659,7 @@ function htmlPlanImprimir(d) {
     <h1>Plan de pagos · ${esc(NEGOCIO_NOMBRE)}</h1><p>Del ${fechaLarga(d.desde)} al ${fechaLarga(d.hasta)} · hecho el ${fechaLarga(d.hoy)} · lo vencido va primero</p>
     <table><thead><tr><th>Prioridad</th><th>Vence</th><th>Tienda</th><th>Qué se paga</th><th>A quién</th><th>Tipo</th><th class="der">Por pagar</th></tr></thead><tbody>
     ${d.filas.map(x => { const [pr] = prioridadPago(x, d.hoy); return `<tr><td class="${x.vence < d.hoy ? 'urg' : ''}">${pr}</td><td>${fechaLarga(x.vence)}</td><td>${esc(x.tienda)}</td><td>${esc(x.concepto)}</td>
-      <td>${esc(x.beneficiario || '')}${x.rif ? ' (' + esc(x.rif) + ')' : ''}</td><td>${esc(x.clase)}</td><td class="der">${usd(x.saldo)}</td></tr>`; }).join('')}</tbody>
+      <td>${esc(x.beneficiario || '')}${x.rif ? ' (' + esc(x.rif) + ')' : ''}${bancosPlan(x).map(b => `<br><small>🏦 ${esc([b.tipo, b.banco, b.numero, b.titular, b.documento].filter(Boolean).join(' · '))}</small>`).join('')}</td><td>${esc(x.clase)}</td><td class="der">${usd(x.saldo)}</td></tr>`; }).join('')}</tbody>
     <tfoot><tr><td colspan="6">Total</td><td class="der">${usd(tot)}</td></tr></tfoot></table>
     <div class="res">${tiendas.map(tn => `<div><b>${esc(tn)}</b>: ${usd(r2(d.filas.filter(x => x.tienda === tn).reduce((a, x) => a + x.saldo, 0)))}</div>`).join('')}</div>
     <script>window.onload=()=>window.print()<\/script></body></html>`;
@@ -6676,16 +6685,17 @@ function pintarPlanPagos(cont) {
       return `<section class="graf plan-dia ${k === 'vencido' ? 'urgente' : ''}"><h4>${k === 'vencido' ? '⚠️ Vencido: pagar ya' : 'Vence el ' + fechaLarga(k) + (k === d.hoy ? ' (hoy)' : '')} <span class="ayuda">· ${usd(tot(xs))}</span></h4>
       <table class="tabla-simple num"><thead><tr><th>Prioridad</th>${k === 'vencido' ? '<th>Venció</th>' : ''}<th>Tienda</th><th>Qué se paga</th><th>A quién</th><th>Tipo</th><th class="der">Por pagar</th><th></th></tr></thead><tbody>
       ${xs.map(x => { const [pr, cl] = prioridadPago(x, d.hoy); return `<tr><td><span class="badge ${cl}">${pr}</span></td>${k === 'vencido' ? `<td>${fechaCorta(x.vence)}</td>` : ''}<td>${esc(x.tienda)}</td><td>${esc(x.concepto)}</td>
-        <td>${esc(x.beneficiario || '')}</td><td>${esc(x.clase)}</td><td class="der">${usd(x.saldo)}</td><td class="acciones">${puede('gastos') ? `<button class="link" data-plp="${d.filas.indexOf(x)}">💵 Pagar</button>` : ''}${x.tipo === 'presupuesto' && !x.cuota && puede('gastos') && x.monto - x.saldo > 0.009 ? `<button class="link" data-plcc="${d.filas.indexOf(x)}" title="La diferencia no se paga: el mes queda en lo pagado">✔ Cerrar con lo pagado (${usd(r2(x.monto - x.saldo))})</button>` : ''}${x.tipo === 'presupuesto' && puede('gastos') ? `<button class="link" data-plc="${d.filas.indexOf(x)}" title="Queda en $0 solo ese mes">No se paga</button>` : ''}</td></tr>`; }).join('')}</tbody></table></section>`; }).join('')
+        <td>${esc(x.beneficiario || '')}${bancosPlan(x).length ? ` <button class="link" data-plb="${d.filas.indexOf(x)}" title="Datos para pagarle">🏦</button>` : ''}</td><td>${esc(x.clase)}</td><td class="der">${usd(x.saldo)}</td><td class="acciones">${puede('gastos') ? `<button class="link" data-plp="${d.filas.indexOf(x)}">💵 Pagar</button>` : ''}${x.tipo === 'presupuesto' && !x.cuota && puede('gastos') && x.monto - x.saldo > 0.009 ? `<button class="link" data-plcc="${d.filas.indexOf(x)}" title="La diferencia no se paga: el mes queda en lo pagado">✔ Cerrar con lo pagado (${usd(r2(x.monto - x.saldo))})</button>` : ''}${x.tipo === 'presupuesto' && puede('gastos') ? `<button class="link" data-plc="${d.filas.indexOf(x)}" title="Queda en $0 solo ese mes">No se paga</button>` : ''}</td></tr>`; }).join('')}</tbody></table></section>`; }).join('')
       || '<p class="vacio">No hay nada por pagar en este período. 🎉</p>'}`;
   $('pl-rango').onchange = e => { PROV.rango = e.target.value; DEMO ? pintarAdmProveedores() : refrescarAdmin(); };
   if ($('pl-hasta')) $('pl-hasta').onchange = e => { PROV.hasta = e.target.value; DEMO ? pintarAdmProveedores() : refrescarAdmin(); };
   if ($('pl-tienda')) $('pl-tienda').onchange = e => { PROV.planTienda = Number(e.target.value) || null; pintarAdmProveedores(); };
   const despuesPlan = () => DEMO ? pintarAdmProveedores() : refrescarAdmin();
   cont.querySelectorAll('[data-plp]').forEach(b => b.onclick = () => { const x = d.filas[Number(b.dataset.plp)];
-    if (x.tipo === 'factura') { const f = DX.facturas.find(z => z.id === x.id) || { id: x.id, numero: (x.concepto || '').replace(/^Factura /, ''), tienda_id: x.tienda_id, proveedor_id: null, monto_usd: x.saldo, abonos: [] }; return pagarFactura(f, despuesPlan); }
-    if (x.tipo === 'gasto') { const c = (DX.cxp || []).find(z => z.id === x.id) || { id: x.id, concepto: x.concepto, beneficiario: x.beneficiario, tienda_id: x.tienda_id, monto_usd: x.saldo, pagado_usd: 0 }; return pagarCxp(c, despuesPlan); }
+    if (x.tipo === 'factura') { const f = DX.facturas.find(z => z.id === x.id) || { id: x.id, numero: (x.concepto || '').replace(/^Factura /, ''), tienda_id: x.tienda_id, proveedor_id: null, monto_usd: x.saldo, abonos: [], bancos: x.bancos || [], proveedor_nombre: x.beneficiario, rif: x.rif }; return pagarFactura(f, despuesPlan); }
+    if (x.tipo === 'gasto') { const c0 = (DX.cxp || []).find(z => z.id === x.id), c = c0 ? { ...c0, bancos: (c0.bancos || []).length ? c0.bancos : (x.bancos || []) } : { id: x.id, concepto: x.concepto, beneficiario: x.beneficiario, tienda_id: x.tienda_id, monto_usd: x.saldo, pagado_usd: 0, bancos: x.bancos || [] }; return pagarCxp(c, despuesPlan); }
     pagarPresupuesto(x.tienda_id, x.linea || x.concepto, x.mes || (x.vence || hoyVE()).slice(0, 7) + '-01', x.saldo, despuesPlan); });
+  cont.querySelectorAll('[data-plb]').forEach(b => b.onclick = () => { const x = d.filas[Number(b.dataset.plb)]; verBancos(x.beneficiario, x.rif, bancosPlan(x)); });
   cont.querySelectorAll('[data-plcc]').forEach(b => b.onclick = () => { const x = d.filas[Number(b.dataset.plcc)]; presupuestoCerrar(x.tienda_id, x.linea || x.concepto, x.mes || (x.vence || hoyVE()).slice(0, 7) + '-01', r2(x.monto - x.saldo), x.monto, despuesPlan); });
   cont.querySelectorAll('[data-plc]').forEach(b => b.onclick = () => { const x = d.filas[Number(b.dataset.plc)]; presupuestoCero(x.tienda_id, x.linea || x.concepto, x.mes || (x.vence || hoyVE()).slice(0, 7) + '-01', despuesPlan); });
   $('pl-wa').onclick = () => copiarTexto(textoPlan(d));
@@ -6835,6 +6845,27 @@ function filaBancoEdit(b = {}) {
       <label class="campo"><span>Nota</span><input class="txt pb-nota" value="${esc(b.nota || '')}" placeholder="Ej. cuenta corriente, solo Bs."></label></div>
     <button type="button" class="link rojo pb-x">✕ Quitar esta cuenta</button></div>`;
 }
+// editor de cuentas reutilizable (proveedores, SOLPE, frecuentes)
+const htmlEditorBancos = (id, lista) => `<div id="${id}">${(lista || []).map(filaBancoEdit).join('')}</div><button type="button" class="btn btn-sec" data-bmas="${id}">+ Agregar cuenta</button>`;
+function engEditorBancos(r, id) {
+  const caja = r.querySelector('#' + id);
+  const eng = () => caja.querySelectorAll('.pv-banco').forEach(f => { f.querySelector('.pb-x').onclick = () => f.remove();
+    f.querySelector('.pb-tipo').onchange = e => { f.querySelector('.pb-nl').textContent = etiquetaNumero(e.target.value); }; });
+  r.querySelector(`[data-bmas="${id}"]`).onclick = () => { caja.insertAdjacentHTML('beforeend', filaBancoEdit()); eng(); };
+  eng();
+  return { poner: lista => { caja.innerHTML = (lista || []).map(filaBancoEdit).join(''); eng(); },
+    leer: () => [...caja.querySelectorAll('.pv-banco')].map(f => ({ tipo: f.querySelector('.pb-tipo').value, banco: limpiar(f.querySelector('.pb-banco').value),
+      numero: limpiar(f.querySelector('.pb-numero').value), titular: limpiar(f.querySelector('.pb-titular').value),
+      documento: limpiar(f.querySelector('.pb-doc').value).toUpperCase(), nota: limpiar(f.querySelector('.pb-nota').value) })).filter(b => b.numero || b.banco || b.titular) };
+}
+// ventana con los datos para pagarle a alguien (con botón copiar)
+function verBancos(nombre, doc, bancos) {
+  const q = { nombre, rif: doc, bancos };
+  const r = abrirModal(`<div class="modal-cab"><h3 class="titulo">🏦 ${esc(nombre || '')}</h3><p>${doc ? 'C.I./RIF ' + esc(doc) : ''}</p></div><div class="modal-cuerpo">${htmlBancos(q, true)}</div>
+    <div class="modal-pie"><span class="espacio"></span><button class="btn btn-primario" id="vb-x">Cerrar</button></div>`, 520);
+  engancharCopiarBancos(r, q); r.querySelector('#vb-x').onclick = cerrarModal;
+}
+const textoBancosLinea = bs => (bs || []).filter(b => b && (b.numero || b.banco)).map(b => `   🏦 ${[b.tipo, b.banco, b.numero, b.titular, b.documento].filter(Boolean).join(' · ')}`).join('\n');
 function editarProveedor(p) {
   const ins = insumosLista().filter(i => i.activo !== false).sort((a, b) => (etapaDe(a) !== 'materia_prima') - (etapaDe(b) !== 'materia_prima') || a.nombre.localeCompare(b.nombre));
   const comprado = p ? new Set((p.comprado || (DX.facturas || []).filter(f => f.proveedor_id === p.id).flatMap(f => (f.detalle || []).map(l => Number(l.insumo_id)))).map(Number)) : new Set();
@@ -6853,14 +6884,10 @@ function editarProveedor(p) {
         return `<label class="pv-ins" data-n="${esc(i.nombre.toLowerCase())}"><input type="checkbox" value="${i.id}" ${marcado.has(i.id) ? 'checked' : ''}> ${esc(i.nombre)}${comprado.has(i.id) ? ' <span class="badge ok">comprado</span>' : ''}${otro ? ` <small class="ayuda">(ahora: ${esc(otro.nombre)})</small>` : ''}</label>`; }).join('')}</div>
       <p class="ayuda">"comprado" = aparece en sus facturas. Lo que marques aquí sale con este proveedor en los pedidos y en el consolidado.</p></div>
     <div class="campo"><span>🏦 Datos bancarios (para pagarle)</span>
-      <div id="pv-bancos">${bancosProv(p).map(filaBancoEdit).join('')}</div>
-      <button type="button" class="btn btn-sec" id="pv-banco-mas">+ Agregar cuenta</button>
+      ${htmlEditorBancos('pv-bancos', bancosProv(p))}
       <p class="ayuda">Puedes poner varias: transferencia, pago móvil, Zelle… Salen al tocar <b>Pagar</b> en sus facturas, con botón para copiarlas.</p></div></div>
     <div class="modal-pie"><button type="button" class="btn btn-sec" id="pv-x">Cancelar</button><span class="espacio"></span><button class="btn btn-primario">Guardar</button></div></form>`, 620);
-  const engBanco = () => r.querySelectorAll('.pv-banco').forEach(f => { f.querySelector('.pb-x').onclick = () => f.remove();
-    f.querySelector('.pb-tipo').onchange = e => { f.querySelector('.pb-nl').textContent = etiquetaNumero(e.target.value); }; });
-  r.querySelector('#pv-banco-mas').onclick = () => { r.querySelector('#pv-bancos').insertAdjacentHTML('beforeend', filaBancoEdit()); engBanco(); };
-  engBanco();
+  const edB = engEditorBancos(r, 'pv-bancos');
   r.querySelector('#pv-q').oninput = e => { const q = e.target.value.toLowerCase(); r.querySelectorAll('.pv-ins').forEach(l => l.classList.toggle('oculto', !!q && !l.dataset.n.includes(q))); };
   const dias = () => r.querySelector('#pv-dias-c').classList.toggle('oculto', r.querySelector('#pv-cond').value !== 'credito');
   r.querySelector('#pv-cond').onchange = dias; dias();
@@ -6871,9 +6898,7 @@ function editarProveedor(p) {
     const q = { id: p?.id || null, nombre: limpiar(r.querySelector('#pv-nombre').value), rif: limpiar(r.querySelector('#pv-rif').value), telefono: soloDigitos(r.querySelector('#pv-tel').value),
       vende: limpiar(r.querySelector('#pv-vende').value), condicion: cond, dias_credito: cond === 'credito' && d > 0 ? d : null,
       insumos: [...r.querySelectorAll('.pv-ins input:checked')].map(x => Number(x.value)),
-      bancos: [...r.querySelectorAll('.pv-banco')].map(f => ({ tipo: f.querySelector('.pb-tipo').value, banco: limpiar(f.querySelector('.pb-banco').value),
-        numero: limpiar(f.querySelector('.pb-numero').value), titular: limpiar(f.querySelector('.pb-titular').value),
-        documento: limpiar(f.querySelector('.pb-doc').value).toUpperCase(), nota: limpiar(f.querySelector('.pb-nota').value) })).filter(b => b.numero || b.banco || b.titular) };
+      bancos: edB.leer() };
     if (q.nombre.length < 2) return err('Escribe el nombre');
     if (!DEMO) return guardando(r.querySelector('.btn-primario'), async () => { await rpc('pos_admin_guardar_proveedor', { p_clave: A.clave, p: q }); cerrarModal(); toast('Proveedor guardado'); refrescarAdmin(); }, err);
     const { insumos: marcados, ...datos } = q; let pr = p;
@@ -6890,7 +6915,8 @@ function solpeDemo() {
   DX.solpe = DX.solpe || [{ id: nid(), tienda_id: DEMO_DATA.tiendas[0].id, solicitante_nombre: 'María González', area: 'Tienda', descripcion: 'Reparar la nevera exhibidora',
     beneficiario: 'Técnico Refrigeración JR', monto_usd: 80, fecha_tope: sumarDias(hoyVE(), 4), tipo_gasto_id: null, estado: 'pendiente', creado_en: new Date().toISOString() }];
   const rol = S.perfil.rol;
-  return { rol, tipos: balTipos(), tiendas: DEMO_DATA.tiendas.filter(t => rol !== 'encargada' || (S.tiendas || []).some(x => x.id === t.id) || t.id === S.tienda?.id),
+  DX.beneficiarios = DX.beneficiarios || [{ id: nid(), nombre: 'Técnico Refrigeración JR', documento: 'V-12345678', bancos: [{ tipo: 'Pago Móvil', banco: 'Banesco', numero: '04141234567', titular: 'José Rodríguez', documento: 'V-12345678' }] }];
+  return { rol, tipos: balTipos(), beneficiarios: DX.beneficiarios.filter(b => b.activo !== false), proveedores: (DX.proveedores || []).map(p => ({ id: p.id, nombre: p.nombre, rif: p.rif, bancos: p.bancos || [] })), tiendas: DEMO_DATA.tiendas.filter(t => rol !== 'encargada' || (S.tiendas || []).some(x => x.id === t.id) || t.id === S.tienda?.id),
     solicitudes: DX.solpe.map(s => ({ ...s, tienda: DEMO_DATA.tiendas.find(t => t.id === s.tienda_id)?.nombre, tipo: tipoBal(s.tipo_gasto_id)?.nombre,
       cxp_estado: (DX.cxp || []).find(c => c.id === s.cxp_id)?.estado })).sort((a, b) => (b.estado === 'pendiente') - (a.estado === 'pendiente') || a.fecha_tope.localeCompare(b.fecha_tope)) };
 }
@@ -6909,12 +6935,12 @@ async function pintarSolpe(c) {
   const tiposOpt = sel => { const g = {}; D.tipos.forEach(t => (g[t.seccion] = g[t.seccion] || []).push(t));
     return ORDEN_SECC.filter(s => g[s]).map(s => `<optgroup label="${SECCIONES_BAL[s]}">${g[s].map(t => `<option value="${t.id}" ${t.id === sel ? 'selected' : ''}>${esc(t.nombre)}</option>`).join('')}</optgroup>`).join(''); };
   c.innerHTML = `<div class="adm-barra"><p>Para pagos <b>fuera de lo normal</b> (fuera de los gastos fijos y de la mercancía): se pide aquí con el monto y la fecha para pagar; ${dueno ? 'tú los apruebas y pasan solos al Plan de pagos.' : 'el dueño la aprueba y pasa al Plan de pagos.'}</p>
-      <span class="espacio"></span><button class="btn btn-primario" id="sp-nueva">+ Nueva solicitud</button></div>
+      <span class="espacio"></span><button class="btn btn-sec" id="sp-frec">⭐ A quién se le paga seguido (${(D.beneficiarios || []).length})</button><button class="btn btn-primario" id="sp-nueva">+ Nueva solicitud</button></div>
     <nav class="sub-tabs" style="margin-bottom:10px">${[['pendiente', `Por aprobar (${pend.length})`], ['aprobada', `Aprobadas por pagar (${porAprobarN})`], ['pagada', 'Pagadas'], ['rechazada', 'Rechazadas'], ['todas', 'Todas']]
       .map(([k, n]) => `<button class="sub-tab ${SOL.filtro === k ? 'activa' : ''}" data-sf="${k}">${n}</button>`).join('')}</nav>
     <div class="pedidos">${lista.map((s, k) => `${k === 0 || lista[k - 1].fecha_tope !== s.fecha_tope ? `<h4 style="margin:14px 0 4px;grid-column:1/-1">📅 ${esc(fechaLarga(s.fecha_tope))}${s.fecha_tope < hoy && !pagadaS(s) && ['pendiente', 'aprobada'].includes(s.estado) ? ' <span class="badge mal">Vencido</span>' : s.fecha_tope === hoy ? ' <span class="badge abierta">Hoy</span>' : ''} <small class="ayuda">· ${usd(lista.filter(x => x.fecha_tope === s.fecha_tope).reduce((a, x) => a + x.monto_usd, 0))}</small></h4>` : ''}<article class="pedido"><header><b>N° ${s.id}</b><span class="badge ${SOL_EST[s.estado][1]}">${SOL_EST[s.estado][0]}</span>
         ${s.estado === 'aprobada' && s.cxp_estado ? `<span class="badge ${s.cxp_estado === 'pagada' ? 'ok' : ''}">${s.cxp_estado === 'pagada' ? 'Pagada' : 'En el plan de pagos'}</span>` : ''}<span class="espacio"></span><b class="num">${usd(s.monto_usd)}</b></header>
-      <p style="margin:6px 0"><b>${esc(s.descripcion)}</b>${s.beneficiario ? ` · a ${esc(s.beneficiario)}` : ''}</p>
+      <p style="margin:6px 0"><b>${esc(s.descripcion)}</b>${s.beneficiario ? ` · a ${esc(s.beneficiario)}` : ''}${bancosProv(s).length ? ` <button class="link" data-spb="${s.id}">🏦 Datos para pagar</button>` : ''}</p>
       <p class="ayuda">${esc(s.tienda || '')} · pidió ${esc(s.solicitante_nombre || '')} (${esc(s.area)}) · pagar el <b class="${s.estado === 'pendiente' && s.fecha_tope <= sumarDias(hoy, 2) ? 'rojo' : ''}">${fechaCorta(s.fecha_tope)}</b>${s.tipo ? ` · ${esc(s.tipo)}` : ''}</p>
       ${s.nota_dueno ? `<p class="ayuda">Nota del dueño: ${esc(s.nota_dueno)}</p>` : ''}
       ${s.estado === 'pendiente' ? `<footer>${dueno ? `<select class="sel corto sp-tipo" data-s="${s.id}"><option value="">Tipo de gasto…</option>${tiposOpt(s.tipo_gasto_id)}</select>
@@ -6928,14 +6954,29 @@ async function pintarSolpe(c) {
       <div id="sp-error" class="mensaje-error oculto"></div>
       <label class="campo"><span>Tienda *</span><select id="sp-t" class="sel">${ts.map(t => `<option value="${t.id}" ${t.id === S.tienda?.id ? 'selected' : ''}>${esc(t.nombre)}</option>`).join('')}</select></label>
       <label class="campo"><span>¿Qué hay que pagar? *</span><input id="sp-desc" class="txt" placeholder="Ej. Reparación de la nevera, pendón para la promo…"></label>
-      <div class="dos-campos"><label class="campo"><span>A quién</span><input id="sp-ben" class="txt" placeholder="Ej. Técnico, imprenta…"></label>
+      <div class="dos-campos"><label class="campo"><span>A quién (escribe o escoge de la lista)</span><input id="sp-ben" class="txt" list="sp-ben-l" autocomplete="off" placeholder="Ej. Técnico, imprenta…">
+          <datalist id="sp-ben-l">${(D.beneficiarios || []).map(b => `<option value="${esc(b.nombre)}">⭐ frecuente</option>`).join('')}${(D.proveedores || []).filter(p => !(D.beneficiarios || []).some(b => b.nombre.toLowerCase() === p.nombre.toLowerCase())).map(p => `<option value="${esc(p.nombre)}">proveedor</option>`).join('')}</datalist></label>
         <label class="campo"><span id="sp-ml">Monto en dólares *</span><input id="sp-monto" class="txt num" inputmode="decimal" placeholder="0,00"></label></div>
       <div class="dos-campos"><label class="campo"><span>Moneda</span><select id="sp-mon" class="sel"><option value="USD">Dólares ($)</option><option value="VES">Bolívares (Bs.)</option></select></label>
         <div class="campo oculto" id="sp-bs"><span>Tasa BCV de hoy (Bs. por $)</span><input id="sp-tasa" class="txt num" inputmode="decimal" value="${Number(S.tasa?.tasa) > 0 ? fmt.format(Number(S.tasa.tasa)) : ''}"><small class="ayuda" id="sp-eq"></small></div></div>
       <div class="dos-campos"><label class="campo"><span>Fecha para pagar *</span><input id="sp-f" type="date" class="txt" min="${hoyVE()}" value="${sumarDias(hoyVE(), 3)}"></label>
-        <label class="campo"><span>Tipo de gasto (si lo sabes)</span><select id="sp-tipo" class="sel"><option value="">No sé</option>${tiposOpt(null)}</select></label></div></div>
-      <div class="modal-pie"><button type="button" class="btn btn-sec" id="sp-x">Cancelar</button><span class="espacio"></span><button class="btn btn-primario">Enviar solicitud</button></div></form>`, 600);
+        <label class="campo"><span>Tipo de gasto (si lo sabes)</span><select id="sp-tipo" class="sel"><option value="">No sé</option>${tiposOpt(null)}</select></label></div>
+      <div class="campo"><span>🏦 Datos bancarios para pagarle <small class="ayuda" id="sp-ben-de"></small></span>
+        <label class="campo"><span>C.I. o RIF de a quién se le paga</span><input id="sp-doc" class="txt" placeholder="V-12345678 / J-12345678-9"></label>
+        ${htmlEditorBancos('sp-bancos', [])}
+        <label class="interruptor" style="margin-top:8px"><input type="checkbox" id="sp-guardar"><span>⭐ Guardarlo en "A quién se le paga seguido" (la próxima vez sale solo)</span></label></div></div>
+      <div class="modal-pie"><button type="button" class="btn btn-sec" id="sp-x">Cancelar</button><span class="espacio"></span><button class="btn btn-primario">Enviar solicitud</button></div></form>`, 640);
     r.querySelector('#sp-x').onclick = cerrarModal;
+    // 06/12/2026 (dueño/mamá): datos bancarios en la solicitud; los frecuentes y los proveedores se llenan solos
+    const edSp = engEditorBancos(r, 'sp-bancos'); let benId = null;
+    const buscarBen = () => { const n = limpiar(r.querySelector('#sp-ben').value).toLowerCase(); if (!n) { benId = null; r.querySelector('#sp-ben-de').textContent = ''; return; }
+      const b = (D.beneficiarios || []).find(x => x.nombre.toLowerCase() === n), pv = !b && (D.proveedores || []).find(x => x.nombre.toLowerCase() === n);
+      benId = b ? b.id : null;
+      if (b || pv) { const o = b || pv; edSp.poner(o.bancos || []); r.querySelector('#sp-doc').value = o.documento || o.rif || '';
+        r.querySelector('#sp-ben-de').textContent = b ? '· tomados de ⭐ frecuentes (puedes cambiarlos)' : '· tomados del proveedor (puedes cambiarlos)';
+        r.querySelector('#sp-guardar').checked = false; }
+      else { r.querySelector('#sp-ben-de').textContent = '· nuevo: si le vas a pagar otras veces, márcalo para guardarlo'; } };
+    r.querySelector('#sp-ben').onchange = buscarBen;
     // 01/12/2026 (dueño): el monto se puede escribir en bolívares; se guarda en $ con la tasa BCV de hoy
     const spBs = () => r.querySelector('#sp-mon').value === 'VES', spT = () => leerNum(r.querySelector('#sp-tasa').value);
     const spEq = () => { const b = spBs(), m = leerNum(r.querySelector('#sp-monto').value);
@@ -6947,10 +6988,14 @@ async function pintarSolpe(c) {
       const mEsc = leerNum(r.querySelector('#sp-monto').value);
       if (spBs() && !(spT() > 0)) return err('Escribe la tasa');
       const p = { tienda_id: Number(r.querySelector('#sp-t').value), descripcion: limpiar(r.querySelector('#sp-desc').value), beneficiario: limpiar(r.querySelector('#sp-ben').value),
-        monto_usd: spBs() ? r2(mEsc / spT()) : r2(mEsc), fecha_tope: r.querySelector('#sp-f').value, tipo_gasto_id: r.querySelector('#sp-tipo').value || null };
+        monto_usd: spBs() ? r2(mEsc / spT()) : r2(mEsc), fecha_tope: r.querySelector('#sp-f').value, tipo_gasto_id: r.querySelector('#sp-tipo').value || null,
+        documento: limpiar(r.querySelector('#sp-doc').value).toUpperCase() || null, bancos: edSp.leer(), beneficiario_id: benId, guardar_frecuente: r.querySelector('#sp-guardar').checked };
+      if (p.guardar_frecuente && !p.beneficiario) return err('Escribe a quién se le paga para guardarlo en frecuentes');
       if (p.descripcion.length < 3) return err('Escribe qué hay que pagar'); if (!(p.monto_usd > 0)) return err('Escribe el monto');
       if (spBs()) p.descripcion += ` (Bs. ${fmt.format(r2(mEsc))} a tasa ${fmt.format(spT())})`; if (!p.fecha_tope) return err('Escribe la fecha para pagar');
       guardando(r.querySelector('.btn-primario'), async () => {
+        if (DEMO && p.guardar_frecuente) { const ex = DX.beneficiarios.find(b => b.nombre.toLowerCase() === p.beneficiario.toLowerCase());
+          if (ex) Object.assign(ex, { documento: p.documento, bancos: p.bancos }); else DX.beneficiarios.push({ id: nid(), nombre: p.beneficiario, documento: p.documento, bancos: p.bancos }); }
         if (DEMO) DX.solpe.push({ ...p, id: nid(), solicitante_nombre: `${S.perfil.nombre || ''}`.trim(), area: { encargada: 'Tienda', nomina: 'Gestión de Gente', mercadeo: 'Mercadeo', contadora: 'Contabilidad' }[S.perfil.rol] || 'Dueño', estado: 'pendiente', creado_en: new Date().toISOString() }), guardarDemo();
         else await rpc('pos_solpe_crear', { p });
         cerrarModal(); toast('Solicitud enviada al dueño'); SOL.filtro = 'pendiente'; rec(); }, err); };
@@ -6962,7 +7007,7 @@ async function pintarSolpe(c) {
     guardando(b, async () => {
       if (DEMO) { const s = DX.solpe.find(x => x.id === id);
         if (apr) { const cx = { id: nid(), tienda_id: s.tienda_id, tipo_gasto_id: tipo, concepto: `SOLPE ${s.id}: ${s.descripcion}`, beneficiario: s.beneficiario, monto_usd: s.monto_usd, vence: s.fecha_tope,
-            periodo: 'SOLPE-' + s.id, pagado_usd: 0, estado: 'pendiente', pagos: [], nota: `Pidió ${s.solicitante_nombre} (${s.area})` };
+            periodo: 'SOLPE-' + s.id, bancos: s.bancos || [], pagado_usd: 0, estado: 'pendiente', pagos: [], nota: `Pidió ${s.solicitante_nombre} (${s.area})` };
           DX.cxp = DX.cxp || []; DX.cxp.push(cx); Object.assign(s, { estado: 'aprobada', tipo_gasto_id: tipo, cxp_id: cx.id }); }
         else Object.assign(s, { estado: 'rechazada', nota_dueno: nota }); guardarDemo(); }
       else await rpc('pos_solpe_resolver', { p_id: id, p_accion: apr ? 'aprobar' : 'rechazar', p_tipo: tipo, p_nota: nota || null });
@@ -6976,17 +7021,47 @@ async function pintarSolpe(c) {
         <label class="campo"><span>Monto en dólares</span><input id="spm-m" class="txt num" inputmode="decimal" value="${fmt.format(s.monto_usd)}"></label></div>
       <div class="dos-campos"><label class="campo"><span>Fecha para pagar</span><input id="spm-f" type="date" class="txt" value="${s.fecha_tope}"></label>
         <label class="campo"><span>Tipo de gasto</span><select id="spm-t" class="sel"><option value="">(sin cambio)</option>${tiposOpt(s.tipo_gasto_id)}</select></label></div>
+      <div class="campo"><span>🏦 Datos bancarios para pagarle</span>${htmlEditorBancos('spm-bancos', bancosProv(s))}</div>
       ${s.cxp_estado && s.cxp_estado !== 'pendiente' ? `<label class="interruptor"><input type="checkbox" id="spm-r"><span>El balance la marcó pagada/abonada con un pago que NO es de esto: soltar ese pago y dejarla por pagar</span></label>` : ''}</div>
       <div class="modal-pie"><button type="button" class="btn btn-sec" id="spm-x">Cancelar</button><span class="espacio"></span><button class="btn btn-primario">Guardar</button></div></form>`, 620);
-    r.querySelector('#spm-x').onclick = cerrarModal;
+    r.querySelector('#spm-x').onclick = cerrarModal; const edSpm = engEditorBancos(r, 'spm-bancos');
     r.querySelector('#f-spm').onsubmit = e => { e.preventDefault(); const err = m => { r.querySelector('#spm-error').textContent = m; r.querySelector('#spm-error').classList.remove('oculto'); };
       const p = { descripcion: limpiar(r.querySelector('#spm-d').value), beneficiario: limpiar(r.querySelector('#spm-b').value), monto: r2(leerNum(r.querySelector('#spm-m').value)),
-        fecha: r.querySelector('#spm-f').value, tipo_gasto_id: r.querySelector('#spm-t').value || null, reabrir: !!r.querySelector('#spm-r')?.checked };
+        fecha: r.querySelector('#spm-f').value, tipo_gasto_id: r.querySelector('#spm-t').value || null, reabrir: !!r.querySelector('#spm-r')?.checked, bancos: edSpm.leer() };
       if (!(p.monto > 0)) return err('Escribe el monto'); if (!p.fecha) return err('Escribe la fecha');
       guardando(r.querySelector('.btn-primario'), async () => { await rpc('pos_solpe_modificar', { p_id: s.id, p }); cerrarModal(); toast('Solicitud actualizada'); rec(); }, err); };
   });
+  c.querySelectorAll('[data-spb]').forEach(b => b.onclick = () => { const s = D.solicitudes.find(x => x.id === Number(b.dataset.spb)); verBancos(s.beneficiario, '', s.bancos); });
+  c.querySelector('#sp-frec').onclick = () => frecuentesSolpe(D, rec);
   c.querySelectorAll('[data-can]').forEach(b => b.onclick = () => { if (!confirm('¿Cancelar esta solicitud?')) return;
     guardando(b, async () => { if (DEMO) { DX.solpe.find(x => x.id === Number(b.dataset.can)).estado = 'cancelada'; guardarDemo(); } else await rpc('pos_solpe_cancelar', { p_id: Number(b.dataset.can) }); rec(); }); });
+}
+// ⭐ lista de a quién se le paga seguido (para no escribir los datos bancarios cada vez)
+function frecuentesSolpe(D, despues) {
+  const lista = D.beneficiarios || [];
+  const r = abrirModal(`<div class="modal-cab"><h3 class="titulo">⭐ A quién se le paga seguido</h3><p>Sus datos bancarios salen solos al escribir su nombre en una solicitud de pago. Los proveedores también salen solos (sus datos se ponen en Gastos y pagos → Proveedores).</p></div>
+    <div class="modal-cuerpo">${lista.length ? `<table class="tabla-simple"><thead><tr><th>Nombre</th><th>C.I./RIF</th><th>Cuentas</th><th></th></tr></thead><tbody>
+      ${lista.map(b => `<tr><td>${esc(b.nombre)}</td><td>${esc(b.documento || '')}</td><td>${bancosProv(b).map(x => `<small>🏦 ${esc([x.tipo, x.banco, x.numero].filter(Boolean).join(' · '))}</small>`).join('<br>') || '<small class="ayuda">—</small>'}</td>
+        <td class="acciones"><button class="link" data-fe="${b.id}">Editar</button><button class="link rojo" data-fq="${b.id}">Quitar</button></td></tr>`).join('')}</tbody></table>` : '<p class="vacio">Todavía no hay ninguno. Se guardan al hacer una solicitud marcando ⭐, o con el botón de abajo.</p>'}</div>
+    <div class="modal-pie"><button class="btn btn-sec" id="fr-nuevo">+ Agregar</button><span class="espacio"></span><button class="btn btn-primario" id="fr-x">Cerrar</button></div>`, 720);
+  r.querySelector('#fr-x').onclick = () => { cerrarModal(); despues(); };
+  const editar = b => { const r2m = abrirModal(`<form id="f-fr"><div class="modal-cab"><h3 class="titulo">${b ? 'Editar' : 'Agregar'} frecuente</h3></div><div class="modal-cuerpo"><div id="fr-error" class="mensaje-error oculto"></div>
+      <div class="dos-campos"><label class="campo"><span>Nombre *</span><input id="fr-n" class="txt" value="${esc(b?.nombre || '')}"></label><label class="campo"><span>C.I. o RIF</span><input id="fr-d" class="txt" value="${esc(b?.documento || '')}"></label></div>
+      <div class="dos-campos"><label class="campo"><span>Teléfono</span><input id="fr-t" class="txt" value="${esc(b?.telefono || '')}"></label><label class="campo"><span>Nota</span><input id="fr-o" class="txt" value="${esc(b?.nota || '')}"></label></div>
+      <div class="campo"><span>🏦 Datos bancarios</span>${htmlEditorBancos('fr-bancos', bancosProv(b))}</div></div>
+      <div class="modal-pie"><button type="button" class="btn btn-sec" id="fr-c">Cancelar</button><span class="espacio"></span><button class="btn btn-primario">Guardar</button></div></form>`, 620);
+    const ed = engEditorBancos(r2m, 'fr-bancos'); r2m.querySelector('#fr-c').onclick = () => { cerrarModal(); despues(); };
+    r2m.querySelector('#f-fr').onsubmit = e => { e.preventDefault(); const err = m => { r2m.querySelector('#fr-error').textContent = m; r2m.querySelector('#fr-error').classList.remove('oculto'); };
+      const q = { id: b?.id || null, nombre: limpiar(r2m.querySelector('#fr-n').value), documento: limpiar(r2m.querySelector('#fr-d').value).toUpperCase(), telefono: limpiar(r2m.querySelector('#fr-t').value), nota: limpiar(r2m.querySelector('#fr-o').value), bancos: ed.leer() };
+      if (q.nombre.length < 2) return err('Escribe el nombre');
+      guardando(r2m.querySelector('.btn-primario'), async () => {
+        if (DEMO) { if (b) Object.assign(b, q); else DX.beneficiarios.push({ ...q, id: nid() }); guardarDemo(); } else await rpc('pos_beneficiario_guardar', { p: q });
+        cerrarModal(); toast('Guardado'); despues(); }, err); }; };
+  r.querySelector('#fr-nuevo').onclick = () => editar(null);
+  r.querySelectorAll('[data-fe]').forEach(x => x.onclick = () => editar(lista.find(b => b.id === Number(x.dataset.fe))));
+  r.querySelectorAll('[data-fq]').forEach(x => x.onclick = () => { if (!confirm('¿Quitarlo de la lista? (las solicitudes ya hechas no cambian)')) return;
+    guardando(x, async () => { if (DEMO) { DX.beneficiarios.find(b => b.id === Number(x.dataset.fq)).activo = false; guardarDemo(); } else await rpc('pos_beneficiario_quitar', { p_id: Number(x.dataset.fq) });
+      cerrarModal(); toast('Quitado'); despues(); }); });
 }
 function pintarAdmSolpe() { pintarSolpe($('adm-contenido')); }
 
