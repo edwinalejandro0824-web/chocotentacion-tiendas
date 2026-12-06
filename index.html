@@ -6345,25 +6345,29 @@ function pintarPedidosLista(ic, t) {
   const abiertos = lista.filter(p => ['pendiente', 'aprobado', 'en_camino'].includes(p.estado));
   const cuando = p => { const d = diasEntre(hoy, p.para_fecha) - 1;
     return `${fechaLarga(p.para_fecha)} <i class="ayuda">${!['pendiente', 'aprobado', 'en_camino'].includes(p.estado) ? '' : d < 0 ? `(atrasado ${-d} día${d === -1 ? '' : 's'})` : d === 0 ? '(hoy)' : d === 1 ? '(mañana)' : `(faltan ${d} días)`}</i>`; };
-  ic.innerHTML = `<div class="adm-barra"><p>${dueno ? 'Aquí llegan los pedidos de todas tus tiendas. Apruébalos y márcalos <b>En camino</b>; cuando llegue la mercancía, la tienda toca <b>Recibir</b> y copia la factura.'
+  ic.innerHTML = `<div class="adm-barra"><p>${dueno ? 'Aquí llegan los pedidos de todas tus tiendas. Apruébalos y márcalos <b>En camino</b>. Lo que la tienda carga en <b>Recibir mercancía</b> se cruza solo con sus pedidos (✅ llegó, 🟡 llegó una parte, ⏳ falta): con el 90 % el pedido se cierra solo; si pasan 4 días de la fecha y llegó el 60 %, también. Si lo que falta ya no llega, toca <b>✔ Cerrar pedido</b>.'
       : 'Pide aquí lo que necesita la tienda y para cuándo. El dueño lo aprueba; cuando llegue, toca <b>Recibir</b> y copia la factura.'}</p>
 </div>
     <div class="pedidos">${lista.map(p => { const [en, cl] = ESTADO_PEDIDO[p.estado] || [p.estado, ''];
       const abierto = ['pendiente', 'aprobado', 'en_camino'].includes(p.estado);
-      return `<article class="pedido ${abierto ? '' : 'cerrado'}"><header><b>Pedido N° ${p.id}</b>${tipoPedido(p) === 'suministro' ? ' <span class="badge">🧽 Limpieza, oficina y otros</span>' : ''}${dueno ? ` · ${esc(p.tienda || '')}` : ''}<span class="espacio"></span><span class="badge ${cl}">${en}</span></header>
+      const det = p.recibido_det || {}, pct = p.recibido_pct != null ? Number(p.recibido_pct) : null;
+      return `<article class="pedido ${abierto ? '' : 'cerrado'}"><header><b>Pedido N° ${p.id}</b>${tipoPedido(p) === 'suministro' ? ' <span class="badge">🧽 Limpieza, oficina y otros</span>' : ''}${dueno ? ` · ${esc(p.tienda || '')}` : ''}<span class="espacio"></span>${abierto && pct > 0 ? `<span class="badge abierta" title="Lo que ya entró a la tienda (Recibir mercancía) desde que se hizo el pedido">📦 Llegó ${Math.round(pct)} %</span>` : ''}<span class="badge ${cl}">${en}</span></header>
         <p class="ayuda">Lo pidió ${esc(p.solicitante || '—')} el ${fechaLarga(diaVE(p.creado_en))} · Lo necesita para el ${cuando(p)} · Valor aprox. <b>${usd(p.total_usd ?? valorPedido(p.items))}</b></p>
-        <ul>${p.items.map(i => `<li><span>${esc(i.nombre)}</span><b class="num">${esc(enPres(i.insumo_id, Number(i.cantidad)))}</b></li>`).join('')}</ul>
+        <ul>${p.items.map(i => { const lg = det[i.insumo_id] != null ? Number(det[i.insumo_id]) : null, ok = lg != null && lg >= Number(i.cantidad) * 0.9;
+          return `<li><span>${lg == null ? '' : ok ? '✅ ' : lg > 0 ? '🟡 ' : '⏳ '}${esc(i.nombre)}${lg != null && !ok && lg > 0 ? ` <small class="ayuda">(llegó ${esc(enPres(i.insumo_id, lg))})</small>` : ''}</span><b class="num">${esc(enPres(i.insumo_id, Number(i.cantidad)))}</b></li>`; }).join('')}</ul>
         ${p.nota ? `<p class="ayuda">Nota: ${esc(p.nota)}</p>` : ''}${p.respuesta ? `<p class="ayuda">Respuesta: ${esc(p.respuesta)}</p>` : ''}
         <footer><button class="link" data-wa="${p.id}">Copiar para WhatsApp</button><button class="link" data-req="${p.id}">⬇️ Requisición (Excel)</button><span class="espacio"></span>
           ${abierto && dueno && p.estado === 'pendiente' ? `<button class="btn btn-sec" data-est="rechazado" data-id="${p.id}">Rechazar</button><button class="btn btn-sec" data-est="aprobado" data-id="${p.id}">Aprobar</button>` : ''}
           ${abierto && dueno ? `<button class="btn btn-sec" data-edp="${p.id}">✏️ Corregir</button>` : ''}
           ${abierto && dueno && p.estado === 'aprobado' ? `<button class="btn btn-sec" data-est="en_camino" data-id="${p.id}">Marcar en camino</button>` : ''}
+          ${abierto && dueno && ['aprobado', 'en_camino'].includes(p.estado) ? `<button class="btn btn-sec" data-est="recibido" data-id="${p.id}" title="Lo que falta ya no va a llegar">✔ Cerrar pedido</button>` : ''}
           ${abierto && !dueno && p.estado === 'pendiente' ? `<button class="btn btn-sec" data-est="cancelado" data-id="${p.id}">Cancelar</button>` : ''}
           ${abierto && p.tienda_id === t ? `<button class="btn btn-primario" data-rec="${p.id}">Recibir</button>` : ''}</footer></article>`; }).join('')
       || '<p class="vacio">Todavía no hay pedidos.</p>'}</div>`;
   const cambiar = async (p, estado) => {
     let resp = null;
     if (estado === 'rechazado') { resp = prompt('¿Por qué se rechaza? (opcional)') ; if (resp === null) return; }
+    if (estado === 'recibido') { resp = prompt(`Cerrar el pedido N° ${p.id}: lo que falta ya no se espera.${p.recibido_pct != null ? ` Llegó el ${Math.round(Number(p.recibido_pct))} %.` : ''}\n¿Alguna nota? (opcional)`, 'Cerrado a mano'); if (resp === null) return; }
     if (!DEMO) return guardando(null, async () => { await rpc('pos_pedido_estado', { p_clave: A.clave, p_id: p.id, p_estado: estado, p_respuesta: resp || null });
       toast('Pedido actualizado'); refrescarAdmin(); });
     Object.assign(p, { estado, respuesta: resp || p.respuesta }); guardarDemo(); toast('Pedido actualizado'); repintarPedidos();
