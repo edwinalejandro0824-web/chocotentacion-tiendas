@@ -5287,6 +5287,10 @@ function pintarAdmInventario() {
         catch (x) { b.disabled = false; $('ct-error').textContent = x.message; $('ct-error').classList.remove('oculto'); return; }
       }
       pintarChipStock();
+      // 06/12/2026 (Karla, Américas): si cerraban el resultado tocando afuera, el botón quedaba gris para siempre.
+      // Ya guardado: se vacían las casillas y el botón vuelve a servir para el próximo conteo.
+      { const bt = $('f-conteo').querySelector('.btn-primario'); bt.disabled = false; todos.forEach(x => { x.value = ''; x.style.outline = ''; });
+        $('ct-vacio0').checked = false; $('ct-cuenta').textContent = 'Llevas 0 de ' + todos.length + ' contados'; pintarHistConteos(t); }
       const valor = r2(res.reduce((a, x) => a + x.d * x.i.costo_usd, 0));
       const r = abrirModal(`<div class="modal-cab"><h3 class="titulo">Resultado del conteo</h3><p class="num">Diferencia valorizada: <b class="${valor < 0 ? 'rojo' : ''}">${usd(valor)}</b>. El inventario quedó ajustado a lo contado.</p></div>
         <div class="modal-cuerpo"><table class="tabla-simple num"><thead><tr><th>Insumo</th><th class="der">Sistema</th><th class="der">Contado</th><th class="der">Diferencia</th></tr></thead><tbody>
