@@ -2776,7 +2776,7 @@ function pintarNomina() {
   const cont = NOM.raiz === 'vista' ? $('nom-raiz') : $('adm-contenido');
   // Cada sub-pestaña según las funciones de la persona (21/11/2026: roles con casillas)
   const nAv = NOMD && puede('nomina') ? avisosNomina().urgentes : 0;
-  const subs = [['nominas', 'Nóminas', 'nomina'], ['avisos', `🔔 Avisos${nAv ? ` (${nAv})` : ''}`, 'nomina'], ['trabajadores', `Trabajadores${NOMD ? ` (${NOMD.trabajadores.filter(t => t.activo).length})` : ''}`, 'nomina'], ['bonos', '🎯 Bonos', 'bonos'],
+  const subs = [['nominas', 'Nóminas', 'nomina'], ['avisos', `🔔 Avisos${nAv ? ` (${nAv})` : ''}`, 'nomina'], ['trabajadores', `Trabajadores${NOMD ? ` (${NOMD.trabajadores.filter(t => t.activo).length})` : ''}`, 'nomina'], ['reparto', '🏪 A qué negocio va cada sueldo', 'nomina'], ['bonos', '🎯 Bonos', 'bonos'],
     ['liquidaciones', '📄 Liquidaciones y constancias', 'nomina'], ['postulaciones', '📥 Postulaciones', 'postulaciones'], ['solpe', '📝 Solicitudes de pago', 'solpe'], ['ajustes', 'Ajustes', 'nomina']]
     .filter(([, , k]) => puede(k) && (k !== 'solpe' || NOM.raiz === 'vista'));
   if (!subs.some(([k]) => k === NOM.vista)) NOM.vista = subs[0]?.[0] || 'nominas';
@@ -2789,6 +2789,7 @@ function pintarNomina() {
     $('nom-av-ir').onclick = () => { NOM.vista = 'avisos'; pintarNomina(); }; }
   if (NOM.vista === 'trabajadores') return pintarNomTrabajadores(c);
   if (NOM.vista === 'avisos') return pintarNomAvisos(c);
+  if (NOM.vista === 'reparto') return pintarNomReparto(c);
   if (NOM.vista === 'ajustes') return pintarNomAjustes(c);
   if (NOM.vista === 'postulaciones') return pintarPostulaciones(c);
   if (NOM.vista === 'bonos') return pintarBonos(c);
@@ -3078,6 +3079,46 @@ function nomRelacionElegir(p, lineas) {
 }
 
 // ---- Trabajadores ----
+// 06/12/2026 (dueño): Katherine dice a qué negocio (tienda o fábrica) va el sueldo de cada quien; algunos se reparten.
+// Al cerrar la nómina, el total pasa a cuentas por pagar de cada negocio según esto.
+const nomTiendaDefecto = t => t.tienda_id || (/f[aá]brica/i.test(t.centro || '') || t.grupo === 'fabrica' || /^admin/.test(t.grupo || '') || /^admin/i.test(t.centro || '') ? 5 : null);
+function pintarNomReparto(c) {
+  const tds = NOMD.tiendas?.length ? NOMD.tiendas : [...(S.tiendas || []), ...(S.tiendasSinCaja || [])];
+  const act = NOMD.trabajadores.filter(t => t.activo).sort((a, b) => (a.centro || '').localeCompare(b.centro || '') || (a.nombres || '').localeCompare(b.nombres || ''));
+  const centros = [...new Set(act.map(t => t.centro).filter(Boolean))].sort();
+  NOM.repC = NOM.repC || '';
+  const lista = act.filter(t => !NOM.repC || t.centro === NOM.repC);
+  const nombreT = id => tds.find(x => x.id === Number(id))?.nombre || '¿?';
+  const resumen = t => t.reparto && Object.keys(t.reparto).length ? Object.entries(t.reparto).map(([k, v]) => `${nombreT(k)} ${fmtCant(Number(v))} %`).join(' + ')
+    : nomTiendaDefecto(t) ? `Todo a ${nombreT(nomTiendaDefecto(t))}${t.tienda_id ? '' : ' <span class="rojo">(supuesto: revisar)</span>'}` : '<span class="rojo">Sin negocio: no se carga a ninguno</span>';
+  c.innerHTML = `<p class="ayuda">Aquí dices <b>a qué negocio se carga el sueldo</b> de cada trabajador. Si alguien trabaja para varios (por ejemplo, tiendas y fábrica), escribe el % de cada uno (debe sumar 100). Si dejas todo vacío, va completo a su tienda. Cuando cierres la nómina, el total pasa solo a <b>cuentas por pagar</b> de cada negocio con estos %.</p>
+    <div class="fila-filtros"><label>Centro <select id="nr-c" class="sel"><option value="">Todos</option>${centros.map(x => `<option ${x === NOM.repC ? 'selected' : ''}>${esc(x)}</option>`).join('')}</select></label>
+      <span class="espacio"></span><button class="btn btn-primario" id="nr-guardar">Guardar cambios</button></div>
+    <div id="nr-error" class="mensaje-error oculto"></div>
+    <table class="tabla-simple num"><thead><tr><th>Trabajador</th><th>Centro · cargo</th>${tds.map(x => `<th class="der">${esc(x.nombre)} %</th>`).join('')}<th>Hoy se carga a</th></tr></thead><tbody>
+    ${lista.map(t => `<tr data-id="${t.id}"><td>${esc(t.nombres || '')} ${esc(t.apellidos || '')}</td><td><small>${esc(t.centro || '')}${t.cargo ? ' · ' + esc(t.cargo) : ''}</small></td>
+      ${tds.map(x => `<td class="der"><input class="txt num nr-p" data-t="${x.id}" inputmode="decimal" style="width:62px" value="${t.reparto?.[x.id] ?? ''}" placeholder="${!t.reparto && nomTiendaDefecto(t) === x.id ? '100' : ''}"></td>`).join('')}
+      <td class="nr-res"><small>${resumen(t)}</small></td></tr>`).join('')}</tbody></table>`;
+  c.querySelector('#nr-c').onchange = e => { NOM.repC = e.target.value; pintarNomReparto(c); };
+  const leer = tr => Object.fromEntries([...tr.querySelectorAll('.nr-p')].map(x => [x.dataset.t, leerNum(x.value)]).filter(([, v]) => v > 0));
+  c.querySelectorAll('tr[data-id]').forEach(tr => tr.querySelectorAll('.nr-p').forEach(i => i.oninput = () => { const r = leer(tr), sm = Object.values(r).reduce((a, x) => a + x, 0);
+    tr.querySelector('.nr-res').innerHTML = `<small>${!sm ? 'Vacío = todo a su tienda' : Math.abs(sm - 100) > 0.5 ? `<span class="rojo">Suma ${fmtCant(sm)} % (debe ser 100)</span>` : Object.entries(r).map(([k, v]) => `${esc(nombreT(k))} ${fmtCant(v)} %`).join(' + ')}</small>`; }));
+  c.querySelector('#nr-guardar').onclick = () => {
+    const err = m => { c.querySelector('#nr-error').textContent = m; c.querySelector('#nr-error').classList.remove('oculto'); };
+    const cambios = [];
+    for (const tr of c.querySelectorAll('tr[data-id]')) { const t = NOMD.trabajadores.find(x => x.id === Number(tr.dataset.id)), r = leer(tr), sm = Object.values(r).reduce((a, x) => a + x, 0);
+      const antes = JSON.stringify(Object.fromEntries(Object.entries(t.reparto || {}).map(([k, v]) => [k, Number(v)]).sort())), ahora = JSON.stringify(Object.fromEntries(Object.entries(r).sort()));
+      if (antes === ahora) continue;
+      if (sm && Math.abs(sm - 100) > 0.5) return err(`${t.nombres} ${t.apellidos || ''}: el reparto suma ${fmtCant(sm)} %, debe sumar 100`);
+      cambios.push([t, sm ? r : null]); }
+    if (!cambios.length) return toast('No hay cambios');
+    guardando(c.querySelector('#nr-guardar'), async () => {
+      for (const [t, r] of cambios) { if (!DEMO) await rpc('pos_nom_reparto_guardar', { p_id: t.id, p_reparto: r }); t.reparto = r; }
+      if (DEMO) guardarDemo();
+      toast(`Listo: ${cambios.length} trabajador${cambios.length === 1 ? '' : 'es'} actualizado${cambios.length === 1 ? '' : 's'}`); pintarNomReparto(c);
+    }, err);
+  };
+}
 function pintarNomTrabajadores(c) {
   const centros = [...new Set(NOMD.trabajadores.map(t => t.centro).filter(Boolean))].sort();
   const q = NOM.q.toLowerCase();
