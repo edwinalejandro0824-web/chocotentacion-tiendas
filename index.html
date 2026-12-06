@@ -1577,7 +1577,8 @@ function prepararImpresion(v) {
 /* ---------- Barra superior ---------- */
 function pintarMeta() {
   const meta = Number(S.tienda.meta_diaria_usd || 0);
-  const n = Number(S.hoyVentas || 0), extra = ` · Promedio ${usd(n ? S.ventasHoy / n : 0)} · ${S.hoyClientes || 0} clientes`;
+  // 06/12/2026 (mamá del dueño): el promedio es lo vendido ÷ los CLIENTES que salen en la barra (antes era ÷ ventas/tickets)
+  const n = Number(S.hoyVentas || 0), cl = Number(S.hoyClientes || 0), extra = ` · Promedio por cliente ${usd(cl ? S.ventasHoy / cl : 0)} · ${cl} clientes · ${n} ventas`;
 
   if (meta > 0) {
     $('texto-meta').textContent = `Hoy ${usd(S.ventasHoy)} de ${usd(meta)}`;
@@ -2931,7 +2932,7 @@ async function nomEstado(estado) {
   const p = NOMP;
   if (estado === 'cerrado' && !confirm('¿Cerrar la nómina? Ya no se podrá cambiar (solo el dueño puede reabrirla).')) return;
   if (DEMO) { DX.nom.periodos.find(x => x.id === p.id).estado = estado; guardarDemo(); return pintarNomina(); }
-  try { await rpc('pos_nom_periodo_estado', { p_id: p.id, p_estado: estado }); toast(estado === 'cerrado' ? 'Nómina cerrada' : 'Nómina reabierta'); nomRefrescar(); } catch (e) { toast(e.message, true); }
+  try { await rpc('pos_nom_periodo_estado', { p_id: p.id, p_estado: estado }); toast(estado === 'cerrado' ? 'Nómina cerrada: el total ya salió en Gastos y pagos (Otros por pagar), sin solicitud de pago' : 'Nómina reabierta'); nomRefrescar(); } catch (e) { toast(e.message, true); }
 }
 function nomAgregar(lineas) {
   const ya = new Set(lineas.map(l => l.trabajador_id)), cand = NOMD.trabajadores.filter(t => !ya.has(t.id) && t.activo);
@@ -4613,7 +4614,10 @@ async function abrirSalida() {
       <div class="campo"><span>Sale de *</span><div class="opciones">${efect.map((f, i) => `<label class="op"><input type="radio" name="sa-forma" value="${f.id}" ${i === 0 ? 'checked' : ''}> ${esc(f.nombre)}</label>`).join('')}</div></div>
       <label class="campo"><span>Monto *</span><input id="sa-monto" class="txt num" inputmode="decimal" placeholder="0,00"></label>
       <label class="campo"><span>Motivo *</span><select id="sa-motivo" class="sel"><option value="">Elige el motivo…</option>
-        <option>Delivery</option><option>Compra de hielo</option><option>Compra menor de insumos</option><option>Adelanto a empleado</option><option>Pago a proveedor</option><option>Entrega de dinero al dueño</option><option>Otro</option></select></label>
+        <option>Delivery</option><option>Compra de hielo</option><option>Compra menor de insumos</option><option>Adelanto a empleado</option><option>Pago a proveedor</option><option value="Pago de cuenta por pagar">💳 Pagar una solicitud de pago / cuenta por pagar</option><option value="Compra de mercancía">📦 Compra de mercancía o materia prima (factura)</option><option>Entrega de dinero al dueño</option><option>Otro</option></select></label>
+      <div id="sa-cxp-c" class="campo oculto"><span>¿Cuál se está pagando? *</span><select id="sa-cxp" class="sel"><option value="">Cargando…</option></select>
+        <small class="ayuda">El pago queda en esa cuenta (sale pagada en Gastos y pagos y va UNA sola vez al balance). No hagas otra solicitud.</small></div>
+      <p id="sa-mp-ayuda" class="ayuda oculto">📦 Luego carga la factura en <b>Inventario → Recibir mercancía</b> como <b>contado</b> (así sube el inventario y el pago va al balance). Esta salida NO se manda al balance para no duplicarlo.</p>
       <label class="campo"><span>Detalle</span><input id="sa-detalle" class="txt" placeholder="A quién se le pagó o qué se compró"></label>
       ${partidas.length ? `<label class="campo"><span>Partida del balance</span><select id="sa-partida" class="sel"><option value="">No va al balance (no sé / no aplica)</option>${opcionesTipos(null)}</select>
         <small class="ayuda">Ej.: si compraste aceite en efectivo → Materia prima. Si eliges una, la salida se manda sola al balance.</small></label>` : ''}
@@ -4622,8 +4626,23 @@ async function abrirSalida() {
   r.querySelector('#sa-cancelar').onclick = cerrarModal;
   r.querySelectorAll('[data-rend]').forEach(b => b.onclick = () => rendirSalida(previas[Number(b.dataset.rend)]));
   const selP = r.querySelector('#sa-partida');
-  if (selP) r.querySelector('#sa-motivo').onchange = () => { const re = PARTIDA_MOTIVO[r.querySelector('#sa-motivo').value]; if (!re || selP.value) return;
+  // 06/12/2026 (mamá del dueño): la salida puede pagar una cuenta por pagar (SOLPE, prepago, nómina) sin duplicar el pago
+  let cuentas = null;
+  const cargarCuentas = async () => { if (cuentas) return; const sel = r.querySelector('#sa-cxp');
+    try { cuentas = DEMO ? (DX.cxp || []).filter(c => c.tienda_id === S.tienda.id && ['pendiente', 'abonada'].includes(c.estado)).map(c => ({ ...c, monto: c.monto_usd, saldo: r2(c.monto_usd - (c.pagado_usd || 0)) }))
+                         : await rpc('pos_cxp_para_caja', { p_tienda: S.tienda.id }); } catch (e) { cuentas = []; }
+    sel.innerHTML = cuentas.length ? '<option value="">Elige la cuenta…</option>' + cuentas.map(c => `<option value="${c.id}">${esc(c.concepto)}${c.beneficiario ? ' · ' + esc(c.beneficiario) : ''} · falta ${usd(c.saldo)} · ${fechaCorta(c.vence)}</option>`).join('')
+                                   : '<option value="">No hay cuentas por pagar de esta tienda</option>'; };
+  r.querySelector('#sa-motivo').onchange = () => { const m = r.querySelector('#sa-motivo').value, esC = m === 'Pago de cuenta por pagar', esM = m === 'Compra de mercancía';
+    r.querySelector('#sa-cxp-c').classList.toggle('oculto', !esC); r.querySelector('#sa-mp-ayuda').classList.toggle('oculto', !esM);
+    if (selP) { selP.closest('.campo').classList.toggle('oculto', esC || esM || m === 'Entrega de dinero al dueño'); if (esC || esM) selP.value = ''; }
+    if (esC) cargarCuentas();
+    if (!selP) return; const re = PARTIDA_MOTIVO[m]; if (!re || selP.value) return;
     const t = partidas.find(x => re.test(x.nombre)) || partidas.find(x => re.test(x.linea || '')); if (t) selP.value = t.id; };
+  r.querySelector('#sa-cxp').onchange = () => { const c = (cuentas || []).find(x => String(x.id) === r.querySelector('#sa-cxp').value); if (!c) return;
+    const f = S.d.formas.find(x => x.id === Number(r.querySelector('input[name=sa-forma]:checked').value));
+    if (!leerNum(r.querySelector('#sa-monto').value)) r.querySelector('#sa-monto').value = fmt.format(f?.moneda === 'VES' ? r2(c.saldo * (S.tasa || 0)) : c.saldo);
+    if (!limpiar(r.querySelector('#sa-detalle').value)) r.querySelector('#sa-detalle').value = (c.beneficiario || c.concepto).slice(0, 80); };
   r.querySelector('#f-salida').onsubmit = async e => {
     e.preventDefault();
     const err = m => { r.querySelector('#sa-error').textContent = m; r.querySelector('#sa-error').classList.remove('oculto'); };
@@ -4634,19 +4653,25 @@ async function abrirSalida() {
     if (!motivo) return err('Elige el motivo');
     if (motivo === 'Otro' && detalle.length < 4) return err('Explica la salida en el detalle');
     if (autorizo.length < 3) return err('Escribe quién autorizó la salida');
-    if (motivo === 'Entrega de dinero al dueño' && selP) selP.value = '';
+    const cxp = motivo === 'Pago de cuenta por pagar' ? Number(r.querySelector('#sa-cxp').value) || null : null;
+    if (motivo === 'Pago de cuenta por pagar' && !cxp) return err('Elige cuál cuenta por pagar se está pagando');
+    if (['Entrega de dinero al dueño', 'Pago de cuenta por pagar', 'Compra de mercancía'].includes(motivo) && selP) selP.value = '';
+    const cuenta = cxp ? cuentas.find(x => x.id === cxp) : null;
+    if (cuenta) { const enUsd = f.moneda === 'VES' ? monto / (S.tasa || 1) : monto;
+      if (enUsd > cuenta.saldo * 1.05 + 1 && !confirm(`Le falta ${usd(cuenta.saldo)} y estás sacando ${fmtMon(f.moneda, monto)}. ¿Seguro?`)) return; }
     const s = { id: nid(), tienda_id: S.tienda.id, turno_id: S.turno.id, fecha: new Date().toISOString(), forma_pago_id: fid, moneda: f.moneda,
                 monto: r2(monto), motivo, detalle, autorizo, cajero: S.turno.cajero, tipo_gasto_id: selP?.value || null };
-    if (DEMO) { DX.salidas.push(s); guardarDemo(); }
+    if (cuenta) { s.cxp_id = cxp; s.detalle = detalle || cuenta.concepto; }
+    if (DEMO) { DX.salidas.push(s); if (cuenta) { const c = DX.cxp.find(x => x.id === cxp); c.pagado_usd = r2((c.pagado_usd || 0) + (f.moneda === 'VES' ? monto / (S.tasa || 1) : monto)); c.estado = c.pagado_usd >= c.monto_usd * 0.98 ? 'pagada' : 'abonada'; } guardarDemo(); }
     else {
       const b = r.querySelector('.btn-primario'); b.disabled = true;
-      try { await rpc('pos_registrar_salida', { p_tienda: S.tienda.id, p_forma_pago: fid, p_monto: r2(monto), p_motivo: motivo, p_detalle: detalle || null, p_autorizo: autorizo, p_tipo: selP?.value || null }); }
+      try { await rpc('pos_registrar_salida', { p_tienda: S.tienda.id, p_forma_pago: fid, p_monto: r2(monto), p_motivo: motivo, p_detalle: detalle || null, p_autorizo: autorizo, p_tipo: selP?.value || null, p_cxp: cxp }); }
       catch (x) { b.disabled = false; return err(x.message); }
     }
     $('impresion').innerHTML = `<div class="c g">CHOCOTENTACIÓN</div><div class="c">${esc(S.tienda.nombre)}</div><div class="c g">SALIDA DE CAJA</div>
       <div class="c">${esc(fechaHora(s.fecha))} · Caja #${esc(S.turno.numero)}</div><div class="sep"></div>
       <div class="r g"><span>${esc(f.nombre)}</span><span>${fmtMon(f.moneda, s.monto)}</span></div>
-      <div>Motivo: ${esc(motivo)}${detalle ? ' · ' + esc(detalle) : ''}</div><div>Autorizó: ${esc(autorizo)}</div><div>Cajero: ${esc(S.turno.cajero)}</div>
+      <div>Motivo: ${esc(motivo)}${detalle ? ' · ' + esc(detalle) : ''}</div>${cuenta ? `<div>Paga: ${esc(cuenta.concepto)}</div>` : ''}<div>Autorizó: ${esc(autorizo)}</div><div>Cajero: ${esc(S.turno.cajero)}</div>
       <div style="margin-top:14px">Firma de quien recibe: ______________</div>`;
     cerrarModal(); window.print(); toast('Salida registrada');
   };
@@ -5047,7 +5072,7 @@ function pintarAdmInventario() {
           <label class="campo"><span>N° de factura *</span><input id="rc-num" class="txt"></label>
           <label class="campo"><span>Fecha de la factura *</span><input id="rc-em" type="date" class="txt" value="${hoyVE()}" max="${hoyVE()}"></label>
           <label class="campo"><span>Forma de pago *</span><select id="rc-pago" class="sel"><option value="credito">A crédito (queda por pagar)</option><option value="contado">De contado (ya está pagada)</option></select></label>
-          <label class="campo" id="rc-cred"><span>Días de crédito</span><select id="rc-dias" class="sel">${[7, 15, 21, 30, 45].map(d => `<option value="${d}" ${d === 15 ? 'selected' : ''}>${d} días</option>`).join('')}</select></label>
+          <label class="campo" id="rc-cred"><span>Días de crédito</span><select id="rc-dias" class="sel">${[1, 2, 3, 4, 5, 7, 10, 15, 21, 30, 45].map(d => `<option value="${d}" ${d === 15 ? 'selected' : ''}>${d} ${d === 1 ? 'día' : 'días'}</option>`).join('')}<option value="otro">Otro…</option></select></label>
           <label class="campo oculto" id="rc-ref-c"><span>Cómo se pagó</span><input id="rc-ref" class="txt" placeholder="Pago Móvil, transferencia, efectivo…"></label>
         </div>
         <p class="ayuda" id="rc-vence"></p>
@@ -5084,7 +5109,8 @@ function pintarAdmInventario() {
       const em = $('rc-em').value || hoyVE();
       $('rc-vence').textContent = contado ? 'Queda registrada como PAGADA.' : `Queda POR PAGAR. Vence el ${fechaLarga(sumarDias(em, Number($('rc-dias').value)))}.`;
     };
-    $('rc-origen').onchange = pintarOrigen; $('rc-pago').onchange = pintarPago; $('rc-dias').onchange = pintarPago; $('rc-em').onchange = pintarPago;
+    $('rc-origen').onchange = pintarOrigen; $('rc-pago').onchange = pintarPago; $('rc-dias').onchange = () => { const sd = $('rc-dias'); if (sd.value === 'otro') { const n = parseInt(soloDigitos(prompt('¿Cuántos días de crédito? (1 a 365)') || ''), 10);
+        if (n >= 1 && n <= 365) { if (![...sd.options].some(x => Number(x.value) === n)) sd.add(new Option(n + (n === 1 ? ' día' : ' días'), n), sd.options[sd.options.length - 1]); sd.value = String(n); } else sd.value = '15'; } pintarPago(); }; $('rc-em').onchange = pintarPago;
     pintarOrigen(); pintarPago();
     $('rc-foto').onchange = async () => {
       const f = $('rc-foto').files[0]; if (!f) return;
@@ -6118,7 +6144,7 @@ function pintarConsolidado(c, ic, t, optsIns) {
     ${peds.length ? '' : `<p class="vacio">${cver === 'cerrados' ? 'No hay pedidos recibidos en los últimos 60 días.' : cver === 'solo_camino' ? 'No hay pedidos en camino.' : 'No hay pedidos por comprar. Los que ya llegaron están en <b>Ver → Recibidos / cerrados</b>.'}</p>`}
     ${tiendas.length ? `<section class="graf"><h4>🧾 Datos para facturar (cada tienda se factura y se despacha por separado)</h4><table class="tabla-simple"><thead><tr><th>Tienda</th><th>Razón social</th><th>RIF</th><th>Dirección de entrega</th></tr></thead><tbody>
       ${tiendas.map(([id, n]) => { const e = entTienda(id); return `<tr><td><b>${esc(n)}</b></td><td>${esc(e.nombre)}</td><td><b>${esc(e.rif || '—')}</b></td><td>${esc(e.direccion || '')}</td></tr>`; }).join('')}</tbody></table></section>` : ''}
-    ${prepago.length ? `<h4>💰 Prepagado: hay que PAGARLE ANTES para que despache</h4><p class="ayuda">El pago se registra al recibir la mercancía (queda como pagada, de contado). <b>No hagan solicitud de pago ni otro gasto aparte</b> para estos pedidos, porque saldría doble.</p>${prepago.map(id => { const p = provDe(id), g = grupos.get(id), monto = r2([...g.values()].reduce((a, x) => a + x.total / presIns(x.id).f * precioPres(x.id), 0));
+    ${prepago.length ? `<h4>💰 Prepagado: hay que PAGARLE ANTES para que despache</h4><p class="ayuda">Al <b>aprobar</b> el pedido se crea solo su pago en <b>Gastos y pagos → Plan de pagos / Otros por pagar</b> (“Prepago pedido N° …”) con su <b>fecha de pago</b> (se cambia con Ver → Editar). Se paga ahí con 💵 Pagar o con una salida de caja. Al recibir la mercancía queda como “Prepagado” y no se manda otra vez al balance. <b>No hagan solicitud de pago aparte</b>, saldría doble.</p>${prepago.map(id => { const p = provDe(id), g = grupos.get(id), monto = r2([...g.values()].reduce((a, x) => a + x.total / presIns(x.id).f * precioPres(x.id), 0));
       return `<section class="graf"><div class="adm-barra"><h4 style="margin:0">${esc(p.nombre)}</h4>${condProv(p)}<span class="ayuda">${esc(p.telefono || 'sin teléfono')}</span><b class="num">A pagar aprox.: ${usd(monto)}</b><span class="espacio"></span>
         <button class="btn btn-sec" data-cp="${id}">Copiar mensaje</button>${telWa(p.telefono) ? `<a class="btn btn-primario" target="_blank" href="https://wa.me/${telWa(p.telefono)}?text=${encodeURIComponent(msgProv(id))}">WhatsApp al proveedor</a>` : ''}</div>${tabla(g)}</section>`; }).join('')}` : ''}
     ${credito.length ? `<h4>💳 A crédito: se le pide al proveedor</h4>${credito.map(id => { const p = provDe(id);
@@ -6533,7 +6559,7 @@ function editarCxp(c) {
     <div class="dos-campos"><label class="campo"><span>Qué se paga *</span><input id="cx-conc" class="txt" value="${esc(c?.concepto || '')}" placeholder="Ej. Cuota préstamo noviembre"></label>
       <label class="campo"><span>A quién</span><input id="cx-ben" class="txt" value="${esc(c?.beneficiario || '')}" placeholder="Ej. Banco, Sambil, empleado…"></label></div>
     <div class="dos-campos"><label class="campo"><span>Monto en dólares *</span><input id="cx-monto" class="txt num" inputmode="decimal" value="${c ? fmt.format(c.monto_usd) : ''}"></label>
-      <label class="campo"><span>Vence *</span><input id="cx-vence" type="date" class="txt" value="${c?.vence || sumarDias(hoyVE(), 7)}"></label></div>
+      <label class="campo"><span>Fecha de pago (vence) *</span><input id="cx-vence" type="date" class="txt" value="${c?.vence || sumarDias(hoyVE(), 7)}"></label></div>
     <label class="campo"><span>Nota</span><input id="cx-nota" class="txt" value="${esc(c?.nota || '')}"></label></div>
     <div class="modal-pie"><button type="button" class="btn btn-sec" id="cx-x">Cancelar</button><span class="espacio"></span><button class="btn btn-primario">Guardar</button></div></form>`, 600);
   r.querySelector('#cx-x').onclick = cerrarModal;
@@ -6889,7 +6915,7 @@ function editarProveedor(p) {
       <label class="campo"><span>Teléfono (WhatsApp)</span><input id="pv-tel" class="txt" inputmode="tel" value="${esc(p?.telefono || '')}"></label></div>
     <label class="campo"><span>Tipo de mercancía (en pocas palabras)</span><input id="pv-vende" class="txt" value="${esc(p?.vende || '')}" placeholder="Ej. lácteos, desechables, siropes…"></label>
     <div class="dos-campos"><label class="campo"><span>¿Cómo se le paga? *</span><select id="pv-cond" class="sel"><option value="credito" ${p?.condicion !== 'contado' ? 'selected' : ''}>A crédito (se le pide y se paga después)</option><option value="contado" ${p?.condicion === 'contado' ? 'selected' : ''}>De contado (se compra y se paga en el momento)</option><option value="prepagado" ${p?.condicion === 'prepagado' ? 'selected' : ''}>Prepagado (hay que pagarle ANTES para que despache)</option></select></label>
-      <label class="campo" id="pv-dias-c"><span>Días de crédito</span><input id="pv-dias" class="txt num" inputmode="numeric" value="${p?.dias_credito ?? ''}" placeholder="Ej. 15"></label></div>
+      <label class="campo" id="pv-dias-c"><span>Días de crédito</span><input id="pv-dias" class="txt num" inputmode="numeric" value="${p?.dias_credito ?? ''}" placeholder="Ej. 3 o 15"></label></div>
     <p class="ayuda">Al recibir mercancía de este proveedor, la forma de pago y los días salen solos. Y cada factura que se carga los actualiza: si vence el mismo día queda <b>contado</b>; si vence después, <b>crédito</b> a esos días.</p>
     <div class="campo"><span>Materia prima que le compramos (es su proveedor habitual)</span>
       <input id="pv-q" class="txt" placeholder="Buscar insumo…" style="margin-bottom:6px">
