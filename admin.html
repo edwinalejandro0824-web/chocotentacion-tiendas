@@ -6062,7 +6062,9 @@ async function cargarStockFabrica() {
 }
 function pintarConsolidado(c, ic, t, optsIns) {
   if (!DEMO && !STOCK_FAB) { cargarStockFabrica().then(() => pintarConsolidado(c, ic, t, optsIns)); }
-  const incluye = PDV.conCamino ? ['pendiente', 'aprobado', 'en_camino'] : ['pendiente', 'aprobado'];
+  // 06/12/2026 (mamá del dueño): lo cerrado no se borra, se filtra
+  const CVER = { comprar: ['pendiente', 'aprobado'], camino: ['pendiente', 'aprobado', 'en_camino'], solo_camino: ['en_camino'], cerrados: ['recibido'], todos: ['pendiente', 'aprobado', 'en_camino', 'recibido'] };
+  const cver = PDV.cver || (PDV.conCamino ? 'camino' : 'comprar'), incluye = CVER[cver] || CVER.comprar;
   const cTipo = PDV.ctipo || 'mp', nSum = (DX.pedidos || []).filter(p => incluye.includes(p.estado) && tipoPedido(p) === 'suministro').length;
   const peds = (DX.pedidos || []).filter(p => incluye.includes(p.estado) && tipoPedido(p) === cTipo);
   const tiendas = [...new Map(peds.map(p => [p.tienda_id, p.tienda || tiendaNombre(p.tienda_id)])).entries()];
@@ -6107,9 +6109,9 @@ function pintarConsolidado(c, ic, t, optsIns) {
     + `\n\nAl llegar, separar por tienda como dice cada bloque.`;
   c.innerHTML = `<nav class="sub-tabs prov-vistas ${nSum || cTipo === 'suministro' ? '' : 'oculto'}"><button type="button" class="sub-tab ${cTipo === 'mp' ? 'activa' : ''}" data-ctipo="mp">🥫 Materia prima</button><button type="button" class="sub-tab ${cTipo === 'suministro' ? 'activa' : ''}" data-ctipo="suministro">🧽 Limpieza, oficina y otros${nSum ? ` (${nSum})` : ''}</button></nav>
     <div class="adm-barra"><p>Todo lo que piden las tiendas, junto y separado por proveedor. <b>Crédito:</b> se le escribe al proveedor. <b>Contado:</b> la lista va al autorizado que compra y paga en el momento; luego se separa por tienda.</p>
-      <span class="espacio"></span><label class="interruptor" style="margin:0"><input type="checkbox" id="cs-camino" ${PDV.conCamino ? 'checked' : ''}><span>Incluir los que ya van en camino</span></label>${peds.length ? '<button class="btn btn-primario" id="cs-xlsx">⬇️ Descargar Excel</button>' : ''}</div>
+      <span class="espacio"></span><label class="campo" style="margin:0"><span>Ver</span><select id="cs-ver" class="sel corto">${[['comprar', 'Por comprar (por aprobar y aprobados)'], ['camino', 'Por comprar + en camino'], ['solo_camino', 'Solo los que van en camino'], ['cerrados', 'Recibidos / cerrados'], ['todos', 'Todos']].map(([k, n]) => `<option value="${k}" ${cver === k ? 'selected' : ''}>${n}</option>`).join('')}</select></label>${peds.length ? '<button class="btn btn-primario" id="cs-xlsx">⬇️ Descargar Excel</button>' : ''}</div>
     <p class="ayuda">${peds.length} pedidos de ${tiendas.length} tiendas: ${tiendas.map(([id, n]) => `${esc(n)} (${peds.filter(p => p.tienda_id === id).map(p => puede('compras_aprobar') ? `<button class="link" data-csed="${p.id}" title="Corregir este pedido">N° ${p.id} ✏️</button>` : 'N° ' + p.id).join(', ')})`).join(' · ') || '—'}</p>
-    ${peds.length ? '' : '<p class="vacio">No hay pedidos por comprar.</p>'}
+    ${peds.length ? '' : `<p class="vacio">${cver === 'cerrados' ? 'No hay pedidos recibidos en los últimos 60 días.' : cver === 'solo_camino' ? 'No hay pedidos en camino.' : 'No hay pedidos por comprar. Los que ya llegaron están en <b>Ver → Recibidos / cerrados</b>.'}</p>`}
     ${tiendas.length ? `<section class="graf"><h4>🧾 Datos para facturar (cada tienda se factura y se despacha por separado)</h4><table class="tabla-simple"><thead><tr><th>Tienda</th><th>Razón social</th><th>RIF</th><th>Dirección de entrega</th></tr></thead><tbody>
       ${tiendas.map(([id, n]) => { const e = entTienda(id); return `<tr><td><b>${esc(n)}</b></td><td>${esc(e.nombre)}</td><td><b>${esc(e.rif || '—')}</b></td><td>${esc(e.direccion || '')}</td></tr>`; }).join('')}</tbody></table></section>` : ''}
     ${prepago.length ? `<h4>💰 Prepagado: hay que PAGARLE ANTES para que despache</h4><p class="ayuda">El pago se registra al recibir la mercancía (queda como pagada, de contado). <b>No hagan solicitud de pago ni otro gasto aparte</b> para estos pedidos, porque saldría doble.</p>${prepago.map(id => { const p = provDe(id), g = grupos.get(id), monto = r2([...g.values()].reduce((a, x) => a + x.total / presIns(x.id).f * precioPres(x.id), 0));
@@ -6125,7 +6127,7 @@ function pintarConsolidado(c, ic, t, optsIns) {
     ${peds.some(p => p.estado !== 'en_camino') ? `<div class="adm-barra"><span class="espacio"></span><button class="btn btn-primario" id="cs-camino-todo">Aprobar todos y marcar en camino</button></div>` : ''}`;
   c.querySelectorAll('[data-ctipo]').forEach(b => b.onclick = () => { PDV.ctipo = b.dataset.ctipo; pintarConsolidado(c, ic, t, optsIns); });
   c.querySelectorAll('[data-csed]').forEach(b => b.onclick = () => editarPedido(peds.find(p => p.id === Number(b.dataset.csed))));
-  c.querySelector('#cs-camino').onchange = e => { PDV.conCamino = e.target.checked; pintarConsolidado(c, ic, t, optsIns); };
+  c.querySelector('#cs-ver').onchange = e => { PDV.cver = e.target.value; pintarConsolidado(c, ic, t, optsIns); };
   const bx = c.querySelector('#cs-xlsx');
   if (bx) bx.onclick = () => {   // Excel con todo (pedido del dueño, 23/11/2026)
     const n2 = v => Math.round(Number(v || 0) * 100) / 100, cu = id => Number(costoInsumo(id) || 0);
@@ -6341,13 +6343,15 @@ function editarPedido(p) {
 }
 function pintarPedidosLista(ic, t) {
   const dueno = puede('compras_aprobar'), hoy = hoyVE();
-  const lista = (DX.pedidos || []).filter(p => dueno || p.tienda_id === t);
-  const abiertos = lista.filter(p => ['pendiente', 'aprobado', 'en_camino'].includes(p.estado));
+  const todosP = (DX.pedidos || []).filter(p => dueno || p.tienda_id === t), esAb = p => ['pendiente', 'aprobado', 'en_camino'].includes(p.estado);
+  const pf = PDV.lver || 'abiertos', lista = todosP.filter(p => pf === 'todos' || (pf === 'abiertos' ? esAb(p) : !esAb(p)));
+  const abiertos = todosP.filter(esAb);
   const cuando = p => { const d = diasEntre(hoy, p.para_fecha) - 1;
     return `${fechaLarga(p.para_fecha)} <i class="ayuda">${!['pendiente', 'aprobado', 'en_camino'].includes(p.estado) ? '' : d < 0 ? `(atrasado ${-d} día${d === -1 ? '' : 's'})` : d === 0 ? '(hoy)' : d === 1 ? '(mañana)' : `(faltan ${d} días)`}</i>`; };
   ic.innerHTML = `<div class="adm-barra"><p>${dueno ? 'Aquí llegan los pedidos de todas tus tiendas. Apruébalos y márcalos <b>En camino</b>. Lo que la tienda carga en <b>Recibir mercancía</b> se cruza solo con sus pedidos (✅ llegó, 🟡 llegó una parte, ⏳ falta): con el 90 % el pedido se cierra solo; si pasan 4 días de la fecha y llegó el 60 %, también. Si lo que falta ya no llega, toca <b>✔ Cerrar pedido</b>.'
       : 'Pide aquí lo que necesita la tienda y para cuándo. El dueño lo aprueba; cuando llegue, toca <b>Recibir</b> y copia la factura.'}</p>
 </div>
+    <nav class="sub-tabs" style="margin-bottom:10px">${[['abiertos', `Abiertos (${abiertos.length})`], ['cerrados', `Recibidos y cerrados (${todosP.length - abiertos.length})`], ['todos', 'Todos']].map(([k, n]) => `<button type="button" class="sub-tab ${pf === k ? 'activa' : ''}" data-plv="${k}">${n}</button>`).join('')}</nav>
     <div class="pedidos">${lista.map(p => { const [en, cl] = ESTADO_PEDIDO[p.estado] || [p.estado, ''];
       const abierto = ['pendiente', 'aprobado', 'en_camino'].includes(p.estado);
       const det = p.recibido_det || {}, pct = p.recibido_pct != null ? Number(p.recibido_pct) : null;
@@ -6363,7 +6367,8 @@ function pintarPedidosLista(ic, t) {
           ${abierto && dueno && ['aprobado', 'en_camino'].includes(p.estado) ? `<button class="btn btn-sec" data-est="recibido" data-id="${p.id}" title="Lo que falta ya no va a llegar">✔ Cerrar pedido</button>` : ''}
           ${abierto && !dueno && p.estado === 'pendiente' ? `<button class="btn btn-sec" data-est="cancelado" data-id="${p.id}">Cancelar</button>` : ''}
           ${abierto && p.tienda_id === t ? `<button class="btn btn-primario" data-rec="${p.id}">Recibir</button>` : ''}</footer></article>`; }).join('')
-      || '<p class="vacio">Todavía no hay pedidos.</p>'}</div>`;
+      || `<p class="vacio">${pf === 'abiertos' ? 'No hay pedidos abiertos. Los que ya llegaron están en <b>Recibidos y cerrados</b>.' : 'No hay pedidos aquí.'}</p>`}</div>`;
+  ic.querySelectorAll('[data-plv]').forEach(b => b.onclick = () => { PDV.lver = b.dataset.plv; pintarPedidosLista(ic, t); });
   const cambiar = async (p, estado) => {
     let resp = null;
     if (estado === 'rechazado') { resp = prompt('¿Por qué se rechaza? (opcional)') ; if (resp === null) return; }
