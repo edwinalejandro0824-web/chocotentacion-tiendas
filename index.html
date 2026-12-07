@@ -2982,7 +2982,7 @@ function nomImprimir(partes, titulo, horizontal) {
     h2{font-size:14px;margin:0} h3{font-size:12px;margin:8px 0 3px;border-bottom:1px solid #ccc} table{width:100%;border-collapse:collapse} td,th{padding:2px 4px;text-align:left;vertical-align:top}
     th{background:#f1ebe4;font-size:10px} .der{text-align:right} .tot td{font-weight:bold;border-top:1px solid #333} .cab{display:flex;justify-content:space-between;gap:10px}
     .grande{font-size:13px;font-weight:bold} .firma{margin-top:22px;display:flex;justify-content:space-between} .nota{color:#666;font-size:10px}
-    .rel td,.rel th{border-bottom:1px solid #ddd;font-size:8.5px;padding:2px 3px} .rel th{white-space:normal} .centro{text-align:center} body>div:last-child{page-break-after:auto!important} .logo-doc{text-align:center;margin:0 0 6px} .logo-doc img{height:52px}</style></head><body>${partes.join('')}<script>window.onload=()=>window.print()<\/script></body></html>`);
+    .rel td,.rel th{border-bottom:1px solid #ddd;font-size:8.5px;padding:2px 3px} .rel th{white-space:normal} .centro{text-align:center} body>div:last-child{page-break-after:auto!important} .logo-doc{text-align:center;margin:0 0 6px} .logo-doc img{height:52px} .const-doc .logo-doc{text-align:right;margin:0} .const-doc .logo-doc img{height:60px}</style></head><body>${partes.join('')}<script>window.onload=()=>window.print()<\/script></body></html>`);
   w.document.close();
 }
 // Texto legal del recibo original (archivo de Katherine, hoja SARAI RUBIO, 04/12/2026)
@@ -3601,31 +3601,35 @@ function pintarLiquidaciones(c) {
   k.querySelector('#lq-cons').onclick = () => constanciaTrabajo(t, ent);
 }
 
+// 07/12/2026 (Katherine): mismo formato que su constancia en Word (logo a la derecha, "El suscrito…", fecha en letras,
+// Atentamente / P/ EMPRESA / firma / pie con dirección, RIF y teléfono) y TODO en una sola hoja.
 function constanciaTrabajo(t, ent) {
+  const kTel = 'pos_ct_tel_' + (ent.id || 0), ls = (k, d) => { try { return localStorage.getItem(k) || d; } catch { return d; } };
   const r = abrirModal(`<form id="f-ct"><div class="modal-cab"><h3 class="titulo">Constancia de trabajo</h3><p>${esc(nomNombre(t))} · lleva el sueldo de ley</p></div><div class="modal-cuerpo">
-    <div class="dos-campos"><label class="campo"><span>Ciudad</span><input id="ct-ciudad" class="txt" value="${esc(localStorage.getItem('pos_ct_ciudad') || 'Maracay')}"></label>
+    <div class="dos-campos"><label class="campo"><span>Ciudad</span><input id="ct-ciudad" class="txt" value="${esc(ls('pos_ct_ciudad', 'Maracay'))}"></label>
       <label class="campo"><span>Fecha</span><input id="ct-f" type="date" class="txt" value="${hoyVE()}"></label></div>
-    <label class="campo"><span>Dirigida a</span><input id="ct-a" class="txt" value="A quien pueda interesar"></label>
-    <div class="dos-campos"><label class="campo"><span>Firma (nombre)</span><input id="ct-firma" class="txt" value="${esc(localStorage.getItem('pos_ct_firma') || 'Katherine Pérez')}"></label>
-      <label class="campo"><span>Cargo de quien firma</span><input id="ct-cargo" class="txt" value="${esc(localStorage.getItem('pos_ct_cargo') || 'Gestión de Gente')}"></label></div>
+    <div class="dos-campos"><label class="campo"><span>Firma (nombre)</span><input id="ct-firma" class="txt" value="${esc(ls('pos_ct_firma2', 'Lcda. Katherine Pérez'))}"></label>
+      <label class="campo"><span>Cargo de quien firma</span><input id="ct-cargo" class="txt" value="${esc(ls('pos_ct_cargo2', 'Analista de Gestión Gente'))}"></label></div>
+    <label class="campo"><span>Teléfono (pie de página)</span><input id="ct-tel" class="txt" value="${esc(ls(kTel, /americ/i.test(ent.nombre || '') ? '0424-331.93.30' : ''))}"></label>
     ${t.fecha_ingreso ? '' : '<p class="mensaje-error">Falta la fecha de ingreso del trabajador.</p>'}</div>
     <div class="modal-pie"><button type="button" class="btn btn-sec" id="ct-x">Cancelar</button><span class="espacio"></span><button class="btn btn-primario">Imprimir constancia</button></div></form>`, 560);
   r.querySelector('#ct-x').onclick = cerrarModal;
   r.querySelector('#f-ct').onsubmit = e => { e.preventDefault();
     const g = s => r.querySelector(s).value.trim(), f = g('#ct-f') || hoyVE();
-    try { localStorage.setItem('pos_ct_ciudad', g('#ct-ciudad')); localStorage.setItem('pos_ct_firma', g('#ct-firma')); localStorage.setItem('pos_ct_cargo', g('#ct-cargo')); } catch { }
+    try { localStorage.setItem('pos_ct_ciudad', g('#ct-ciudad')); localStorage.setItem('pos_ct_firma2', g('#ct-firma')); localStorage.setItem('pos_ct_cargo2', g('#ct-cargo')); localStorage.setItem(kTel, g('#ct-tel')); } catch { }
     const fd = new Date(f + 'T12:00:00Z'), mesTxt = fd.toLocaleDateString('es-VE', { month: 'long', timeZone: 'UTC' }), dia = fd.getUTCDate();
-    const sueldo = Number(NOMD.config.sueldo_minimo_bs || 0), activo = t.activo && !t.fecha_egreso;
-    nomImprimir([`<div style="padding:30mm 22mm;font:14px/1.7 Georgia,serif">
-      <div style="text-align:center"><h2 style="font-size:18px">${esc(ent.nombre || NEGOCIO_NOMBRE)}</h2>${ent.rif ? `<div>RIF: ${esc(ent.rif)}</div>` : ''}${ent.direccion ? `<div style="font-size:12px">${esc(ent.direccion)}</div>` : ''}</div>
-      <p style="text-align:right;margin-top:20mm">${esc(g('#ct-ciudad'))}, ${fechaLarga(f)}</p>
-      <p><b>${esc(g('#ct-a'))}</b></p>
-      <h3 style="text-align:center;letter-spacing:2px;margin:12mm 0;border:none;font-size:16px">CONSTANCIA DE TRABAJO</h3>
-      <p style="text-align:justify">Por medio de la presente hacemos constar que el(la) ciudadano(a) <b>${esc(nomNombre(t).toUpperCase())}</b>, titular de la cédula de identidad
-        N° <b>V-${esc(t.cedula || '')}</b>, ${activo ? 'presta' : 'prestó'} sus servicios en esta empresa desde el <b>${t.fecha_ingreso ? fechaLarga(t.fecha_ingreso) : '___'}</b>${activo ? ' hasta la presente fecha' : t.fecha_egreso ? ` hasta el <b>${fechaLarga(t.fecha_egreso)}</b>` : ''},
-        desempeñando el cargo de <b>${esc((t.cargo || '').toUpperCase())}</b>, ${activo ? 'devengando' : 'con'} un salario mensual de <b>Bs. ${fmt.format(sueldo)}</b>.</p>
-      <p style="text-align:justify">Constancia que se expide a petición de la parte interesada en ${esc(g('#ct-ciudad'))}, a los ${dia} días del mes de ${mesTxt} de ${fd.getUTCFullYear()}.</p>
-      <div style="margin-top:35mm;text-align:center">______________________________<br><b>${esc(g('#ct-firma'))}</b><br>${esc(g('#ct-cargo'))}</div></div>`], 'Constancia ' + nomNombre(t));
+    const sueldo = Number(NOMD.config.sueldo_minimo_bs || 0), activo = t.activo && !t.fecha_egreso, cent = Math.round((sueldo % 1) * 100);
+    const dmy = d => d ? d.slice(8, 10) + '/' + d.slice(5, 7) + '/' + d.slice(0, 4) : '___';
+    const sueldoTxt = `${letrasNum(sueldo)} Bolívares con ${cent ? letrasNum(cent) : 'Cero'} Céntimos (BS. ${fmt.format(sueldo)})`;
+    const empresa = esc(ent.nombre || NEGOCIO_NOMBRE), cargoFirma = esc(g('#ct-cargo'));
+    nomImprimir([`<div class="const-doc" style="height:252mm;display:flex;flex-direction:column;padding:4mm 16mm 0;box-sizing:border-box;font:14px/1.85 'Times New Roman',Times,serif;color:#000">
+      <h3 style="text-align:center;margin:16mm 0 12mm;border:none;font-size:15px;font-weight:bold">CONSTANCIA DE TRABAJO</h3>
+      <p style="text-align:justify;text-indent:12mm;margin:0 0 6mm">El suscrito ${cargoFirma} de la Empresa <b>${empresa}</b>, hace constar por medio de la presente que el Señor (a): <b>${esc(nomNombre(t))}</b>,
+        titular de la cédula de identidad N° <b>V- ${esc(t.cedula || '')}</b> ${activo ? 'presta' : 'prestó'} sus servicios en esta Empresa, desde el <b>${dmy(t.fecha_ingreso)}</b>${!activo && t.fecha_egreso ? ` hasta el <b>${dmy(t.fecha_egreso)}</b>` : ''},
+        desempeñando el cargo de <b>${esc((t.cargo || '').toUpperCase())}</b>, ${activo ? 'devengando' : 'con'} un sueldo básico mensual de <b>${sueldoTxt}</b>.</p>
+      <p style="text-align:justify;text-indent:12mm;margin:0">Constancia que se expide a solicitud de la parte interesada, en la ciudad de ${esc(g('#ct-ciudad'))} a los ${letrasNum(dia).toLowerCase()} (${String(dia).padStart(2, '0')}) días del mes de ${mesTxt} de ${fd.getUTCFullYear()}.</p>
+      <div style="text-align:center;margin-top:18mm">Atentamente,<br><br><b>P/ ${empresa}</b><br><br><br>_____________________________<br>${esc(g('#ct-firma'))}<br>${cargoFirma}</div>
+      <div style="margin-top:auto;text-align:center;font:10px/1.5 'Times New Roman',Times,serif">${ent.direccion ? esc(ent.direccion) + '<br>' : ''}${ent.rif ? 'RIF: ' + esc(ent.rif) + '<br>' : ''}${g('#ct-tel') ? 'Teléfono: ' + esc(g('#ct-tel')) : ''}</div></div>`], 'Constancia ' + nomNombre(t));
     cerrarModal(); };
 }
 
