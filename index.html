@@ -5721,6 +5721,9 @@ function abrirPago(o) {
         <div class="campo"><span>Equivale a</span><b id="pg-eq" class="num">—</b></div></div>
       <div class="dos-campos"><label class="campo"><span>N° de referencia</span><input id="pg-ref" class="txt" placeholder="Ej. 004512"></label>
         <label class="campo"><span>Foto del comprobante</span><input id="pg-foto" type="file" accept="image/*" class="txt"><small id="pg-foto-n" class="ayuda"></small></label></div>
+      <div id="pg-extras"></div>
+      <p><button type="button" class="link" id="pg-mas">➕ Pagó una parte de otra forma (ej. parte en $ y parte en Bs.)</button></p>
+      <p class="num oculto" id="pg-suma"></p>
       ${o.extra || ''}
       ${o.conNota ? '<label class="campo"><span>Nota</span><input id="pg-nota" class="txt"></label>' : ''}
       <p class="ayuda">${o.ayuda || 'Al guardar se manda solo al balance en su partida; la contadora no tiene que cargarlo otra vez.'}</p></div>
@@ -5735,6 +5738,29 @@ function abrirPago(o) {
   g('#pg-met').onchange = () => { const v = g('#pg-met').value; if (/Bs\.|Pago Móvil|Punto/.test(v) && g('#pg-mon').value !== 'VES') { g('#pg-mon').value = 'VES'; g('#pg-mon').onchange(); }
     if (/Efectivo \$|Zelle|Binance/.test(v) && g('#pg-mon').value !== 'USD') { g('#pg-mon').value = 'USD'; g('#pg-mon').onchange(); } };
   g('#pg-monto').oninput = eq; g('#pg-tasa').oninput = eq;
+  // 07/12/2026 (mamá del dueño): un mismo pago en varias formas (parte en $, parte en Bs., etc.)
+  const lineasExtra = () => [...r.querySelectorAll('.pg-linea')];
+  const usdLinea = l => { const m = leerNum(l.querySelector('.pl-monto').value), t = leerNum(g('#pg-tasa').value); return l.querySelector('.pl-mon').value === 'VES' ? (t > 0 ? r2(m / t) : 0) : r2(m); };
+  const pintarSuma = () => { const ls = lineasExtra(), su = g('#pg-suma'); if (!ls.length) return su.classList.add('oculto');
+    const t = leerNum(g('#pg-tasa').value), m0 = leerNum(g('#pg-monto').value), u0 = g('#pg-mon').value === 'VES' ? (t > 0 ? r2(m0 / t) : 0) : r2(m0);
+    const tot = r2(u0 + ls.reduce((a, l) => a + usdLinea(l), 0));
+    su.innerHTML = `Total de este pago: <b>${usd(tot)}</b>${o.maximo != null ? ` de ${usd(o.maximo)} que falta${tot > o.maximo + 0.01 ? ' <span class="rojo">(se pasa)</span>' : ''}` : ''}`; su.classList.remove('oculto');
+    if (ls.some(l => l.querySelector('.pl-mon').value === 'VES')) g('#pg-bs').classList.remove('oculto'); };
+  g('#pg-mas').onclick = () => { const d = document.createElement('div'); d.className = 'pg-linea graf'; d.style.padding = '8px';
+    d.innerHTML = `<div class="dos-campos"><label class="campo"><span>¿Cómo se pagó esta parte? *</span><select class="sel pl-met"><option value="">Elige…</option>${METODOS_PAGO.map(m => `<option>${m}</option>`).join('')}</select></label>
+      <label class="campo"><span>Moneda</span><select class="sel pl-mon"><option value="USD">Dólares ($)</option><option value="VES">Bolívares (Bs.)</option></select></label></div>
+      <div class="dos-campos"><label class="campo"><span>Monto *</span><input class="txt num pl-monto" inputmode="decimal"></label>
+      <label class="campo"><span>N° de referencia</span><input class="txt pl-ref"></label></div>
+      <button type="button" class="link rojo pl-x">Quitar esta parte</button>`;
+    g('#pg-extras').appendChild(d);
+    d.querySelector('.pl-met').onchange = () => { const v = d.querySelector('.pl-met').value; if (/Bs\.|Pago Móvil|Punto/.test(v)) d.querySelector('.pl-mon').value = 'VES'; if (/Efectivo \$|Zelle|Binance/.test(v)) d.querySelector('.pl-mon').value = 'USD'; pintarSuma(); };
+    d.querySelector('.pl-mon').onchange = pintarSuma; d.querySelector('.pl-monto').oninput = pintarSuma;
+    d.querySelector('.pl-x').onclick = () => { d.remove(); pintarSuma(); };
+    // sugiere lo que falta
+    if (o.maximo != null) { const t = leerNum(g('#pg-tasa').value), m0 = leerNum(g('#pg-monto').value), u0 = g('#pg-mon').value === 'VES' ? (t > 0 ? m0 / t : 0) : m0;
+      const falta = r2(o.maximo - u0 - lineasExtra().filter(l => l !== d).reduce((a, l) => a + usdLinea(l), 0)); if (falta > 0) d.querySelector('.pl-monto').value = fmt.format(falta); }
+    pintarSuma(); };
+  r.addEventListener('input', e => { if (e.target.id === 'pg-monto' || e.target.id === 'pg-tasa') pintarSuma(); });
   // la tasa es la del día del pago (sáb/dom → la del lunes, como en la caja)
   let pedidaTasa = 0;
   const tasaFecha = async () => { const f = g('#pg-fecha').value; if (!f) return; const n = ++pedidaTasa;
@@ -5757,15 +5783,25 @@ function abrirPago(o) {
     const ves = g('#pg-mon').value === 'VES', m = leerNum(g('#pg-monto').value), t = leerNum(g('#pg-tasa').value), met = g('#pg-met').value;
     if (!met) return err('Elige cómo se pagó'); if (!(m > 0)) return err('Escribe el monto'); if (ves && !(t > 0)) return err('Escribe la tasa');
     const usdM = ves ? r2(m / t) : r2(m);
-    if (o.maximo != null && usdM > o.maximo + 0.01) return err(`El pago (${usd(usdM)}) es mayor que lo que falta (${usd(o.maximo)})`);
-    const p = { fecha: g('#pg-fecha').value || hoy, metodo: met, moneda: ves ? 'VES' : 'USD', monto_usd: ves ? null : r2(m), monto_bs: ves ? r2(m) : null, tasa: ves ? t : null,
-      referencia: limpiar(g('#pg-ref').value) || null, nota: g('#pg-nota') ? limpiar(g('#pg-nota').value) || null : null, usd: usdM };
+    const nota = g('#pg-nota') ? limpiar(g('#pg-nota').value) || null : null, fecha = g('#pg-fecha').value || hoy;
+    const pagos = [{ fecha, metodo: met, moneda: ves ? 'VES' : 'USD', monto_usd: ves ? null : r2(m), monto_bs: ves ? r2(m) : null, tasa: ves ? t : null,
+      referencia: limpiar(g('#pg-ref').value) || null, nota, usd: usdM }];
+    for (const [i, l] of lineasExtra().entries()) { const lm = l.querySelector('.pl-met').value, lv = l.querySelector('.pl-mon').value === 'VES', lmo = leerNum(l.querySelector('.pl-monto').value);
+      if (!lm) return err(`Parte ${i + 2}: elige cómo se pagó`); if (!(lmo > 0)) return err(`Parte ${i + 2}: escribe el monto`); if (lv && !(t > 0)) return err('Escribe la tasa');
+      pagos.push({ fecha, metodo: lm, moneda: lv ? 'VES' : 'USD', monto_usd: lv ? null : r2(lmo), monto_bs: lv ? r2(lmo) : null, tasa: lv ? t : null,
+        referencia: limpiar(l.querySelector('.pl-ref').value) || null, nota, usd: lv ? r2(lmo / t) : r2(lmo) }); }
+    const total = r2(pagos.reduce((a, x) => a + x.usd, 0));
+    if (o.maximo != null && total > o.maximo + 0.01) return err(`El pago (${usd(total)}) es mayor que lo que falta (${usd(o.maximo)})`);
     guardando(g('.btn-primario'), async () => {
       if (foto && !DEMO) { const path = `${o.tienda}/pagos/${hoy}-${Math.random().toString(36).slice(2, 10)}.${foto.ext}`;
         const { error } = await sb.storage.from('pos-facturas').upload(path, foto.blob, { contentType: foto.blob.type, upsert: false });
-        if (error) throw new Error('No se pudo subir la foto: ' + error.message); p.foto_path = path; }
-      if (foto && DEMO) p.foto_data = foto.demo;
-      await o.guardar(p); cerrarModal(); toast('Pago guardado' + (DEMO ? '' : ' y enviado al balance'));
+        if (error) throw new Error('No se pudo subir la foto: ' + error.message); pagos.forEach(x => x.foto_path = path); }
+      if (foto && DEMO) pagos.forEach(x => x.foto_data = foto.demo);
+      for (const [i, p] of pagos.entries()) {
+        try { await o.guardar(p); }
+        catch (z) { throw new Error(i ? `Se guardaron ${i} de ${pagos.length} partes; falló la parte ${i + 1}: ${z.message}. Registra esa parte otra vez.` : z.message); }
+      }
+      cerrarModal(); toast((pagos.length > 1 ? `Pago guardado en ${pagos.length} partes (${usd(total)})` : 'Pago guardado') + (DEMO ? '' : ' y enviado al balance'));
     }, err);
   };
   eq();
