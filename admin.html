@@ -786,10 +786,14 @@ const api = {
   async ventasHoy(tiendaId) {
     if (DEMO) { const vs = DEMO_VENTAS.filter(v => v.tienda_id === tiendaId && v.estado !== 'anulada' && diaVE(v.fecha) === hoyVE());
       S.hoyVentas = vs.length; S.hoyClientes = new Set(vs.map(v => v.cliente_id || v.cliente_cedula || v.id)).size;
+      { let ex = 0, exu = 0; vs.forEach(v => (v.items || []).forEach(i => (i.opciones || []).forEach(o => { if (Number(o.cobro_usd) > 0) { ex += Number(i.cantidad || 1); exu += Number(o.cobro_usd) * Number(i.cantidad || 1); } })));
+        S.hoyExtras = { mios: ex, miosUsd: r2(exu), tienda: ex }; }
       return r2(vs.reduce((a, v) => a + v.total_usd, 0)); }
     const { data, error } = await sb.rpc('pos_ventas_hoy_resumen', { p_tienda: tiendaId });
     if (error) throw error;
     S.hoyVentas = Number(data?.ventas || 0); S.hoyClientes = Number(data?.clientes || 0);
+    // 07/12/2026 (dueño): extras/adicionales cobrados hoy (los del usuario que está vendiendo y los de la tienda)
+    S.hoyExtras = data?.extras_mios != null ? { mios: Number(data.extras_mios), miosUsd: Number(data.extras_mios_usd || 0), tienda: Number(data.extras || 0) } : null;
     return Number(data?.total || 0);
   },
   async buscarCliente(cedula) {
@@ -1578,7 +1582,8 @@ function prepararImpresion(v) {
 function pintarMeta() {
   const meta = Number(S.tienda.meta_diaria_usd || 0);
   // 06/12/2026 (mamá del dueño): el promedio es lo vendido ÷ los CLIENTES que salen en la barra (antes era ÷ ventas/tickets)
-  const n = Number(S.hoyVentas || 0), cl = Number(S.hoyClientes || 0), extra = ` · Promedio por cliente ${usd(cl ? S.ventasHoy / cl : 0)} · ${cl} clientes · ${n} ventas`;
+  const n = Number(S.hoyVentas || 0), cl = Number(S.hoyClientes || 0), ex = S.hoyExtras,
+    extra = ` · Promedio por cliente ${usd(cl ? S.ventasHoy / cl : 0)} · ${cl} clientes · ${n} ventas${ex ? ` · ⭐ Tus extras: ${ex.mios}${ex.miosUsd ? ` (${usd(ex.miosUsd)})` : ''}${ex.tienda !== ex.mios ? ` · tienda ${ex.tienda}` : ''}` : ''}`;
 
   if (meta > 0) {
     $('texto-meta').textContent = `Hoy ${usd(S.ventasHoy)} de ${usd(meta)}`;
@@ -5860,10 +5865,19 @@ function presupuestoCero(tienda, linea, mes, despues) {
 }
 
 // 01/12/2026 (dueño): lo pagado quedó por debajo del presupuesto y la diferencia NO se va a pagar → el presupuesto de ese mes queda en lo pagado
-function presupuestoCerrar(tienda, linea, mes, pagado, presu, despues) {
-  if (!confirm(`"${linea}" (${nombreMes(mes.slice(0, 7))}): presupuesto ${usd(presu)}, pagado ${usd(pagado)}.\n\n¿La diferencia de ${usd(r2(presu - pagado))} NO se paga?\nEl presupuesto de ese mes queda en ${usd(pagado)} (aquí y en el balance) y deja de salir por pagar. Los meses siguientes no cambian.`)) return;
+// 07/12/2026 (mamá del dueño): el presupuesto se queda FIJO; "cerrar con lo pagado" solo marca el mes como cerrado (pos_presupuesto_cerradas)
+function presupuestoReabrir(tienda, linea, mes, despues) {
+  if (!confirm(`¿Volver a abrir "${linea}" (${nombreMes(mes.slice(0, 7))})? Lo que falta vuelve a salir por pagar.`)) return;
   (async () => { try {
-    if (DEMO) { const f = presupuestoDemo(mes.slice(0, 7), tienda).filas.find(x => x.linea === linea); if (f) { f.presupuesto = pagado; f.nota = 'Solo este mes: cerrado con lo pagado (POS)'; } guardarDemo(); }
+    if (DEMO) { const f = presupuestoDemo(mes.slice(0, 7), tienda).filas.find(x => x.linea === linea); if (f) f.cerrada = false; guardarDemo(); }
+    else await rpc('pos_presupuesto_reabrir', { p_clave: A.clave, p_tienda: tienda, p_linea: linea, p_mes: mes.slice(0, 7) + '-01' });
+    toast('Listo: la línea quedó abierta otra vez'); (despues || (() => DEMO ? pintarAdmProveedores() : refrescarAdmin()))();
+  } catch (z) { toast(z.message, true); } })();
+}
+function presupuestoCerrar(tienda, linea, mes, pagado, presu, despues) {
+  if (!confirm(`"${linea}" (${nombreMes(mes.slice(0, 7))}): presupuesto ${usd(presu)}, pagado ${usd(pagado)}.\n\n¿La diferencia de ${usd(r2(presu - pagado))} NO se paga?\nEse mes queda cerrado y deja de salir por pagar.`)) return;
+  (async () => { try {
+    if (DEMO) { const f = presupuestoDemo(mes.slice(0, 7), tienda).filas.find(x => x.linea === linea); if (f) f.cerrada = true; guardarDemo(); }
     else await rpc('pos_presupuesto_ajustar', { p_clave: A.clave, p_tienda: tienda, p_linea: linea, p_mes: mes.slice(0, 7) + '-01', p_monto: pagado });
     toast('Listo: quedó cerrado con lo pagado'); (despues || (() => DEMO ? pintarAdmProveedores() : refrescarAdmin()))();
   } catch (z) { toast(z.message, true); } })();
@@ -6846,8 +6860,9 @@ const presActual = () => DEMO ? presupuestoDemo(GAS.mes || mesVE()) : (PRES && P
 // pagado al 90 % o más = pagado (la diferencia suele ser la tasa del día en que se pagó en Bs.)
 // 02/12/2026: un impuesto cambia cada mes; si ya se pagó algo ese mes, la línea queda pagada
 const impPagado = f => f.seccion === 'impuesto' && num(f.pagado) > 0;
-const presFalta = f => (f.presupuesto > 0 && f.pagado >= f.presupuesto * 0.9) || impPagado(f) ? 0 : r2(Math.max(f.presupuesto - f.pagado, 0));
+const presFalta = f => f.cerrada || (f.presupuesto > 0 && f.pagado >= f.presupuesto * 0.9) || impPagado(f) ? 0 : r2(Math.max(f.presupuesto - f.pagado, 0));
 function estadoPres(f, hoy = hoyVE()) {
+  if (f.cerrada) return `<span class="badge ok" title="La diferencia no se paga este mes">Cerrado con lo pagado${f.presupuesto > f.pagado ? ` (no se pagó ${usd(f.presupuesto - f.pagado)})` : ''}</span>`;
   if (!f.presupuesto && f.pagado) return '<span class="badge abierta">Pagado sin presupuesto</span>';
   if (impPagado(f) && f.pagado < f.presupuesto * 0.9) return '<span class="badge ok">Pagado</span>';
   if (f.pagado >= f.presupuesto * 0.9) return f.pagado > f.presupuesto * 1.02 ? `<span class="badge mal">Se pasó ${usd(f.pagado - f.presupuesto)}</span>` : '<span class="badge ok">Pagado</span>';
@@ -6909,13 +6924,14 @@ function pintarPresupuesto(cont) {
       ${filas.map((f, i) => `<tr class="${f.seccion === 'costo_ventas' ? 'apagado' : ''}"><td>${esc(f.linea)}${f.nota ? `<br><span class="ayuda">${esc(f.nota)}</span>` : ''}</td><td>${SECCIONES_BAL[f.seccion] || ''}</td>
         <td class="der">${f.presupuesto ? usd(f.presupuesto) : '—'}</td><td>${f.fecha_tope ? fechaCorta(f.fecha_tope) : '—'}</td><td class="der">${f.pagado ? usd(f.pagado) : '—'}</td>
         <td class="der">${presFalta(f) ? `<b>${usd(presFalta(f))}</b>` : '—'}</td><td>${f.seccion === 'costo_ventas' ? '<span class="ayuda">va por facturas</span>' : estadoPres(f, hoy)}</td>
-        <td class="acciones">${f.seccion !== 'costo_ventas' && presFalta(f) > 0.009 && puede('gastos') ? `<button class="link" data-ppag="${i}">💵 Pagar</button>${num(f.pagado) > 0 ? `<button class="link" data-pcerr="${i}" title="La diferencia no se paga: el mes queda en lo pagado">✔ Cerrar con lo pagado</button>` : ''}<button class="link" data-pcero="${i}" title="Este mes no se paga: queda en $0 solo este mes">No se paga este mes</button>` : ''}${(f.pagos || []).length ? `<button class="link" data-pp="${i}">Pagos (${f.pagos.length})</button>` : ''}</td></tr>`).join('')}
+        <td class="acciones">${f.seccion !== 'costo_ventas' && presFalta(f) > 0.009 && puede('gastos') ? `<button class="link" data-ppag="${i}">💵 Pagar</button>${num(f.pagado) > 0 ? `<button class="link" data-pcerr="${i}" title="La diferencia no se paga: el mes queda en lo pagado">✔ Cerrar con lo pagado</button>` : ''}<button class="link" data-pcero="${i}" title="Este mes no se paga: queda en $0 solo este mes">No se paga este mes</button>` : ''}${f.cerrada && puede('gastos') ? `<button class="link" data-preab="${i}">↩ Reabrir</button>` : ''}${(f.pagos || []).length ? `<button class="link" data-pp="${i}">Pagos (${f.pagos.length})</button>` : ''}</td></tr>`).join('')}
       <tr class="total"><td colspan="2">Total (sin mercancía)</td><td class="der">${usd(tot('presupuesto'))}</td><td></td><td class="der">${usd(tot('pagado'))}</td><td class="der">${usd(tot('falta'))}</td><td colspan="2"></td></tr></tbody></table>
       <p class="ayuda">La mercancía (materia prima y desechables) no se planifica aquí: va por las facturas de proveedores.</p>`
       : `<p class="vacio">Todavía no hay presupuesto de ${nombreMes(mes)} para ${esc(S.tienda.nombre)} en el balance. Llénalo en el balance → Presupuestos (monto y fecha tope de cada línea) y en máximo 30 minutos aparece aquí.</p>`}`;
   const tP = DEMO ? S.tienda.id : (P.tienda_id || S.tienda.id), mesP = mes + '-01';
   cont.querySelectorAll('[data-ppag]').forEach(b => b.onclick = () => { const f = filas[Number(b.dataset.ppag)]; pagarPresupuesto(tP, f.linea, mesP, presFalta(f)); });
   cont.querySelectorAll('[data-pcero]').forEach(b => b.onclick = () => { const f = filas[Number(b.dataset.pcero)]; presupuestoCero(tP, f.linea, mesP); });
+  cont.querySelectorAll('[data-preab]').forEach(b => b.onclick = () => { const f = filas[Number(b.dataset.preab)]; presupuestoReabrir(tP, f.linea, mesP); });
   cont.querySelectorAll('[data-pcerr]').forEach(b => b.onclick = () => { const f = filas[Number(b.dataset.pcerr)]; presupuestoCerrar(tP, f.linea, mesP, r2(num(f.pagado)), r2(num(f.presupuesto))); });
   cont.querySelectorAll('[data-pp]').forEach(b => b.onclick = () => { const f = filas[Number(b.dataset.pp)];
     const r = abrirModal(`<div class="modal-cab"><h3 class="titulo">${esc(f.linea)}</h3><p>${esc(S.tienda.nombre)} · ${nombreMes(mes)}</p></div><div class="modal-cuerpo">
