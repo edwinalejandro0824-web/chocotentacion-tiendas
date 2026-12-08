@@ -455,7 +455,7 @@
     #impresion.p58 .r span:last-child{flex:none}
     #impresion.p58 .r span:first-child{min-width:0;overflow:hidden}
   }
-.no-imp{display:flex;align-items:center;gap:6px;font-size:13px;color:var(--suave);cursor:pointer;margin-left:8px}</style>
+.no-imp{display:flex;align-items:center;gap:6px;font-size:13px;color:var(--suave);cursor:pointer;margin-left:8px}.rc-desg{margin:6px 0} .rc-desg .rc-top td{font-weight:700;background:#fff4e0} .rc-calc{display:block;grid-column:1/-1;color:var(--suave);margin:-4px 0 4px} .rc-inc{margin:4px 0 8px}</style>
 <!-- Tamaño de hoja según la tiquera de la tienda; lo llena entrarTienda(). -->
 <style id="estilo-papel"></style>
 </head>
@@ -832,7 +832,9 @@ function prepararCatalogo(c) {
   };
   for (const v of variantes) { if (!d.varsDe.has(v.producto_id)) d.varsDe.set(v.producto_id, []); d.varsDe.get(v.producto_id).push(v); }
   for (const pg of c.producto_grupos) { if (!d.gruposDe.has(pg.producto_id)) d.gruposDe.set(pg.producto_id, []); d.gruposDe.get(pg.producto_id).push({ ...pg, valor_incluido_usd: Number(pg.valor_incluido_usd) }); }
-  for (const l of d.gruposDe.values()) l.sort((a, b) => a.orden - b.orden);
+  // 08/12/2026: en la ventana de venta primero lo obligatorio, luego lo incluido y al final los extras (que se cobran).
+  const pesoG = g => g.obligatorio ? 0 : (g.incluidas > 0 ? 1 : 2);
+  for (const l of d.gruposDe.values()) l.sort((a, b) => (pesoG(a) - pesoG(b)) || (a.orden - b.orden));
   const noDisp = new Set(c.precios_opciones.filter(p => p.disponible === false).map(p => p.opcion_id));
   for (const o of c.opciones.filter(o => o.activa !== false && !noDisp.has(o.id))) { if (!d.opsDe.has(o.grupo_id)) d.opsDe.set(o.grupo_id, []); d.opsDe.get(o.grupo_id).push(o); }
   for (const l of d.opsDe.values()) l.sort((a, b) => a.orden - b.orden);
@@ -4380,6 +4382,23 @@ function consumoItem(it) {
   return m;
 }
 const costoInsumo = id => DX.insumos.find(i => i.id === id)?.costo_usd || 0;
+// 08/12/2026 (mamá del dueño): MISMO semáforo en Recetas, Lista completa y Panel. Se mide el % que se come la materia prima
+// del precio sin IVA: verde hasta 35 % (margen 65 % o más), naranja hasta 45 % (margen 55–65 %), rojo más de 45 % (margen < 55 %).
+const colMargen = m => m == null ? '' : m >= 65 ? 'verde' : m >= 55 ? 'naranja' : 'rojo';
+const LEYENDA_SEMAFORO = `<p class="ayuda leyenda-sem">🚦 <b>Semáforo del margen</b> (sobre el precio sin IVA): <b class="verde">verde</b> = la materia prima es 35 % o menos del precio (margen 65 % o más) ·
+  <b class="naranja">naranja</b> = entre 35 % y 45 % (margen 55–65 %) · <b class="rojo">rojo</b> = más de 45 % (margen menos de 55 %): revisar receta, costo del insumo o precio.</p>`;
+const fmtU = v => '$' + new Intl.NumberFormat('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 5 }).format(v || 0);
+const costoPieza = clave => (DX.recetas[clave] || []).reduce((a, r) => a + r.cantidad * costoInsumo(r.insumo_id), 0);
+// Lo que lleva incluido un producto y escoge la cajera (sirope, topping, sabor): costo de cada grupo (mín., máx. y promedio × incluidas)
+function incluidosProducto(pid) {
+  return (S.d.gruposDe.get(pid) || []).filter(g => g.incluidas > 0).map(g => {
+    const cs = (S.d.opsDe.get(g.grupo_id) || []).map(o => ({ o, c: costoPieza('o' + o.id) }));
+    if (!cs.length) return null;
+    const v = cs.map(x => x.c), prom = v.reduce((a, b) => a + b, 0) / v.length;
+    const may = cs.reduce((a, b) => b.c > a.c ? b : a);
+    return { nombre: S.d.grupo.get(g.grupo_id)?.nombre || 'Opción', inc: g.incluidas, min: Math.min(...v), max: Math.max(...v), prom, extra: prom * g.incluidas, caro: may };
+  }).filter(Boolean);
+}
 
 // LISTA DE COMPUESTOS Y PARTES (23/11/2026, pedido de Sara): todas las recetas de una vez para revisar costos
 const LCP = { q: '', solo: false };
@@ -4397,23 +4416,23 @@ function piezasCompuestos() {
     const avisos = [];
     if (!filas.length && !reemDe(pz)) avisos.push('sin receta');
     if (filas.some(f => !(f.cu > 0))) avisos.push('insumo con costo 0');
-    if (margen != null && filas.length && margen < 50) avisos.push('margen bajo');
+    if (margen != null && filas.length && margen < 55) avisos.push('margen bajo');
     if (margen != null && margen < 0) avisos.push('pierde plata');
     return { ...pz, filas, costo, margen, avisos };
   });
 }
 function listaCompuestos(cont) {
   const todas = piezasCompuestos();
-  cont.innerHTML = `<p class="ayuda">Todas las recetas de esta tienda en una sola lista: qué lleva cada producto y cada opción, cuánto, y lo que cuesta. Precio con IVA; el margen se calcula sobre el precio sin IVA.</p>
+  cont.innerHTML = `<p class="ayuda">Todas las recetas de esta tienda en una sola lista: qué lleva cada producto y cada opción, cuánto, y lo que cuesta. Precio con IVA; el margen se calcula sobre el precio sin IVA.</p>${LEYENDA_SEMAFORO}
     <div class="dos-campos" style="max-width:820px;align-items:end"><label class="campo"><span>Buscar (producto o insumo)</span><input id="lcp-q" class="txt" value="${esc(LCP.q)}" placeholder="Ej. barquilla, brownie, vaso…"></label>
-    <label style="display:flex;gap:8px;align-items:center;padding-bottom:10px;cursor:pointer"><input type="checkbox" id="lcp-solo" ${LCP.solo ? 'checked' : ''} style="width:18px;height:18px"> Solo lo que hay que revisar (sin receta, insumo en $0, margen bajo)</label></div>
+    <label style="display:flex;gap:8px;align-items:center;padding-bottom:10px;cursor:pointer"><input type="checkbox" id="lcp-solo" ${LCP.solo ? 'checked' : ''} style="width:18px;height:18px"> Solo lo que hay que revisar (sin receta, insumo en $0, margen en rojo)</label></div>
     <div class="fila-botones" style="margin:8px 0"><span id="lcp-cuenta" class="chico"></span><span class="espacio"></span><button class="btn btn-sec" id="lcp-xls">Copiar para Excel</button><button class="btn btn-sec" id="lcp-pdf">Imprimir o guardar PDF</button></div>
     <div id="lcp-tabla"></div>`;
   const filtradas = () => { const q = LCP.q.trim().toLowerCase();
     return todas.filter(pz => (!LCP.solo || pz.avisos.length) && (!q || (pz.nombre + ' ' + pz.tipo).toLowerCase().includes(q) || pz.filas.some(f => f.nombre.toLowerCase().includes(q)))); };
   const tablaHTML = (lista, imp) => `<table class="${imp ? 'rel' : 'tabla-simple num'}"><thead><tr><th>Producto / insumo</th><th class="der">Cantidad</th><th class="der">Costo unidad</th><th class="der">Costo</th><th class="der">Precio</th><th class="der">Margen</th></tr></thead><tbody>
     ${lista.map(pz => `<tr style="background:#f6f1ea"><td><b>${esc(pz.nombre)}</b> <span class="chico">${esc(pz.tipo)}</span>${pz.avisos.length ? ` <b class="naranja" style="color:#c0392b">⚠ ${esc(pz.avisos.join(', '))}</b>` : ''}</td><td></td><td></td>
-      <td class="der"><b>${usd(pz.costo)}</b></td><td class="der">${usd(pz.precio)}</td><td class="der">${pz.margen == null ? '—' : `<b class="${pz.margen < 50 ? 'naranja' : 'verde'}">${Math.round(pz.margen)}%</b>`}</td></tr>
+      <td class="der"><b>${usd(pz.costo)}</b></td><td class="der">${usd(pz.precio)}</td><td class="der">${pz.margen == null ? '—' : `<b class="${colMargen(pz.margen)}">${Math.round(pz.margen)}%</b>`}</td></tr>
       ${pz.filas.map(f => `<tr><td style="padding-left:18px">${esc(f.nombre)}</td><td class="der">${fmtCant(f.cantidad)} ${esc(f.unidad)}</td><td class="der ${f.cu > 0 ? '' : 'rojo'}">${f.cu > 0 ? '$' + f.cu.toFixed(f.cu < 0.01 ? 6 : 4).replace('.', ',') : '$0 ⚠'}</td><td class="der">${usd(f.linea)}</td><td></td><td></td></tr>`).join('')}
       ${reemDe(pz) ? `<tr><td colspan="6" style="padding-left:18px" class="chico">🔁 En lugar de ${esc(nomIns(reemDe(pz).insumo_de))} usa ${esc(nomIns(reemDe(pz).insumo_a))}</td></tr>` : ''}`).join('')}</tbody></table>`;
   const pintar = () => { const l = filtradas();
@@ -5395,7 +5414,7 @@ function pintarAdmInventario() {
     ic.innerHTML = `<div class="dos-campos" style="max-width:640px"><label class="campo"><span>Producto</span><select id="rc-prod" class="sel"><option value="todo" ${INV.prod === 'todo' ? 'selected' : ''}>📋 Lista completa (todos los productos y opciones)</option>${prods.map(p => `<option value="${p.id}" ${p.id === INV.prod ? 'selected' : ''}>${esc(p.nombre)}</option>`).join('')}
         ${grupos.map(g => `<option value="g${g.id}" ${INV.prod === 'g' + g.id ? 'selected' : ''}>Opciones: ${esc(g.nombre)}</option>`).join('')}</select></label>
         <label class="op" style="align-self:end"><input type="checkbox" id="rc-todos" ${INV.todosProd ? 'checked' : ''}> Ver también lo que ${esc(S.tienda.nombre)} no vende</label></div>
-      <p class="ayuda">🍪 La receta de la <b>galleta horneada</b> y de las <b>bolitas</b> está en Inventario → <b>Producción</b> (abajo, "Recetas de producción").</p><div id="rc-lista"></div>`;
+      ${LEYENDA_SEMAFORO}<p class="ayuda">🍪 La receta de la <b>galleta horneada</b> y de las <b>bolitas</b> está en Inventario → <b>Producción</b> (abajo, "Recetas de producción").</p><div id="rc-lista"></div>`;
     $('rc-todos').onchange = e => { INV.todosProd = e.target.checked; pintarAdmInventario(); };
     $('rc-prod').onchange = e => { INV.prod = /^(g|todo)/.test(e.target.value) ? e.target.value : Number(e.target.value); pintarAdmInventario(); };
     const lista = $('rc-lista');
@@ -5409,22 +5428,25 @@ function pintarAdmInventario() {
       const margen = sinIva > 0 ? (sinIva - costo) / sinIva * 100 : null;
       const card = document.createElement('div'); card.className = 'adm-prod';
       if (!puede('recetas')) {   // solo ver: quien tiene Inventario ve qué lleva cada producto; cambiarlo pide "Editar insumos y recetas" (22/11/2026)
-        card.innerHTML = `<div class="rc-cab"><b>${esc(pz.nombre)}</b><span class="num">Precio ${usd(pz.precio)} · costo <b>${usd(costo)}</b>${margen != null ? ` · margen <b class="${margen < 50 ? 'naranja' : 'verde'}">${Math.round(margen)}%</b>` : ''}</span></div>
-          ${filas.length ? `<table class="tabla-simple num"><tbody>${filas.map(r => { const i = DX.insumos.find(z => z.id === r.insumo_id);
-            return `<tr><td>${esc(i?.nombre || 'Insumo ' + r.insumo_id)}</td><td class="der">${fmtCant(r.cantidad)} ${esc(i?.unidad || '')}</td><td class="der chico">${usd(r.cantidad * costoInsumo(r.insumo_id))}</td></tr>`; }).join('')}</tbody></table>`
-            : (reemDe(pz) ? '' : '<div class="vacio">Sin receta cargada.</div>')}${reemDe(pz) ? `<p class="ayuda">🔁 En lugar de <b>${esc(nomIns(reemDe(pz).insumo_de))}</b> usa <b>${esc(nomIns(reemDe(pz).insumo_a))}</b> (si escogen 2, mitad y mitad).</p>` : ''}`;
+        card.innerHTML = `<div class="rc-cab"><b>${esc(pz.nombre)}</b><span class="num">Precio ${usd(pz.precio)} · costo <b>${usd(costo)}</b>${margen != null ? ` · margen <b class="${colMargen(margen)}">${Math.round(margen)}%</b>` : ''}</span></div>
+          ${filas.length ? desgloseReceta(filas, costo) : (reemDe(pz) ? '' : '<div class="vacio">Sin receta cargada.</div>')}${bloqueIncluidos(pz, costo)}${reemDe(pz) ? `<p class="ayuda">🔁 En lugar de <b>${esc(nomIns(reemDe(pz).insumo_de))}</b> usa <b>${esc(nomIns(reemDe(pz).insumo_a))}</b> (si escogen 2, mitad y mitad).</p>` : ''}`;
         lista.appendChild(card); continue;
       }
-      card.innerHTML = `<div class="rc-cab"><b>${esc(pz.nombre)}</b><span class="num">Precio ${usd(pz.precio)} · costo <b>${usd(costo)}</b>${margen != null ? ` · margen <b class="${margen < 50 ? 'naranja' : 'verde'}">${Math.round(margen)}%</b>` : ''}</span></div>
+      card.innerHTML = `<div class="rc-cab"><b>${esc(pz.nombre)}</b><span class="num">Precio ${usd(pz.precio)} · costo <b>${usd(costo)}</b>${margen != null ? ` · margen <b class="${colMargen(margen)}">${Math.round(margen)}%</b>` : ''}</span></div>
+        ${filas.length ? desgloseReceta(filas, costo) : ''}${bloqueIncluidos(pz, costo)}
         <div class="rc-filas">${filas.map(r => `<div class="dos-campos rc-fila"><select class="sel rc-ins">${todosAct.map(i => `<option value="${i.id}" ${i.id === r.insumo_id ? 'selected' : ''}>${etqIns(i)}</option>`).join('')}</select>
-          <div class="con-quitar"><input class="txt num rc-cant" value="${fmtCant(r.cantidad)}"><button type="button" class="quitar" title="Quitar">✕</button></div></div>`).join('')}</div>
+          <div class="con-quitar"><input class="txt num rc-cant" value="${fmtCant(r.cantidad)}"><button type="button" class="quitar" title="Quitar">✕</button></div><small class="rc-calc num"></small></div>`).join('')}</div>
         <div class="rc-pie"><button class="link rc-mas">+ insumo</button><span class="espacio"></span><button class="btn btn-primario rc-guardar" disabled>Guardar receta</button></div>
         ${pz.clave[0] === 'o' ? `<div class="rc-reem"><p class="ayuda" style="margin:8px 0 4px">🔁 <b>Cambiar un insumo del producto</b> (ej. sabor de la mezcla): cuando escojan esta opción, en lugar de</p>
           <div class="dos-campos"><select class="sel rr-de"><option value="">— nada —</option>${todosAct.map(i => `<option value="${i.id}" ${reemDe(pz)?.insumo_de === i.id ? 'selected' : ''}>${esc(i.nombre)}</option>`).join('')}</select>
           <select class="sel rr-a"><option value="">usa… (escoge)</option>${todosAct.map(i => `<option value="${i.id}" ${reemDe(pz)?.insumo_a === i.id ? 'selected' : ''}>${esc(i.nombre)}</option>`).join('')}</select></div>
           <div class="rc-pie"><span class="ayuda">Si escogen dos opciones así, se reparte mitad y mitad.</span><span class="espacio"></span><button class="btn btn-sec rr-guardar">Guardar cambio de insumo</button></div></div>` : ''}`;
       const btn = card.querySelector('.rc-guardar'), sucio = () => { btn.disabled = false; card.classList.add('sucio'); };
-      const activarFila = f => { f.querySelectorAll('input,select').forEach(x => x.addEventListener('input', sucio)); f.querySelector('.quitar').onclick = () => { f.remove(); sucio(); }; };
+      const calcFila = f => { const c = f.querySelector('.rc-calc'); if (!c) return; const id = Number(f.querySelector('.rc-ins').value), q = leerNum(f.querySelector('.rc-cant').value) || 0, i = DX.insumos.find(z => z.id === id);
+        c.textContent = q > 0 ? `${fmtCant(q)} ${i?.unidad || ''} × ${fmtU(costoInsumo(id))} = ${usd(q * costoInsumo(id))}` : ''; };
+      const activarFila = f => { if (!f.querySelector('.rc-calc')) f.insertAdjacentHTML('beforeend', '<small class="rc-calc num"></small>');
+        f.querySelectorAll('input,select').forEach(x => { x.addEventListener('input', sucio); x.addEventListener('input', () => calcFila(f)); x.addEventListener('change', () => calcFila(f)); });
+        f.querySelector('.quitar').onclick = () => { f.remove(); sucio(); }; calcFila(f); };
       card.querySelectorAll('.rc-fila').forEach(activarFila);
       card.querySelector('.rc-mas').onclick = () => { const f = document.createElement('div'); f.className = 'dos-campos rc-fila';
         f.innerHTML = `<select class="sel rc-ins">${optsIns}</select><div class="con-quitar"><input class="txt num rc-cant" placeholder="Cantidad"><button type="button" class="quitar" title="Quitar">✕</button></div>`;
@@ -5461,6 +5483,27 @@ function pintarAdmInventario() {
         <td>${esc(m.nota)}</td><td>${esc(m.usuario)}</td></tr>`; }).join('')}
       </tbody></table>` : '<div class="vacio">Todavía no hay movimientos. Haz una venta, recibe mercancía o registra una merma.</div>';
   }
+}
+
+// 08/12/2026: desglose de la receta línea por línea (cantidad × costo unitario = costo) y % de cada insumo en el costo,
+// para ver qué insumo pesa más (el más caro va en negrita).
+function desgloseReceta(filas, costo) {
+  const ls = filas.map(r => { const i = DX.insumos.find(z => z.id === r.insumo_id), cu = costoInsumo(r.insumo_id); return { i, r, cu, c: r.cantidad * cu }; });
+  const top = ls.reduce((a, b) => b.c > a.c ? b : a, ls[0]);
+  return `<table class="tabla-simple num rc-desg"><thead><tr><th>Insumo</th><th class="der">Cantidad</th><th class="der">Costo unitario</th><th class="der">Costo</th><th class="der">% del costo</th></tr></thead><tbody>
+    ${ls.map(x => `<tr${x === top && ls.length > 1 ? ' class="rc-top"' : ''}><td>${esc(x.i?.nombre || 'Insumo ' + x.r.insumo_id)}${x.cu === 0 ? ' <span class="naranja chico">(sin costo cargado)</span>' : ''}</td>
+      <td class="der">${fmtCant(x.r.cantidad)} ${esc(x.i?.unidad || '')}</td><td class="der">${fmtU(x.cu)} / ${esc(x.i?.unidad || '')}</td><td class="der">${usd(x.c)}</td>
+      <td class="der">${costo > 0 ? Math.round(x.c * 100 / costo) + ' %' : '—'}</td></tr>`).join('')}
+    <tr class="tot"><td colspan="3">Total de la receta</td><td class="der">${usd(costo)}</td><td class="der">100 %</td></tr></tbody></table>`;
+}
+function bloqueIncluidos(pz, costo) {
+  if (pz.clave[0] !== 'v') return '';
+  const pid = (S.d.raw.variantes || []).find(v => 'v' + v.id === pz.clave)?.producto_id ?? INV.prod;
+  const inc = incluidosProducto(pid); if (!inc.length) return '';
+  const total = costo + inc.reduce((a, x) => a + x.extra, 0), sinIva = pz.precio / 1.16, m = sinIva > 0 ? (sinIva - total) / sinIva * 100 : null;
+  return `<div class="rc-inc"><p class="ayuda" style="margin:6px 0 4px">➕ <b>Lo que lleva incluido</b> (lo escoge la cajera al vender; el costo sale de la receta de cada opción):</p>
+    <table class="tabla-simple num"><tbody>${inc.map(x => `<tr><td>${esc(x.nombre)} × ${x.inc}</td><td class="der chico">de ${usd(x.min)} a ${usd(x.max)} c/u · el más caro: ${esc(x.caro.o.nombre)}</td><td class="der">≈ ${usd(x.extra)}</td></tr>`).join('')}
+    <tr class="tot"><td colspan="2">Costo con lo incluido (promedio)</td><td class="der">${usd(total)}${m != null ? ` · margen <b class="${colMargen(m)}">${Math.round(m)}%</b>` : ''}</td></tr></tbody></table></div>`;
 }
 
 /* ---------- GASTOS ---------- */
