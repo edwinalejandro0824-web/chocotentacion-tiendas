@@ -1533,12 +1533,12 @@ function ventaLista(v) {
     </div>
     <div class="modal-pie">
       <button class="btn btn-sec" id="v-imprimir">${noImprimir() ? 'Imprimir ticket' : 'Imprimir otra vez'}</button>
-      <label class="no-imp" title="Para tablets o equipos sin tiquera: la venta se guarda igual"><input type="checkbox" id="v-noimp" ${noImprimir() ? 'checked' : ''}> No imprimir en este equipo</label>
+      ${ES_TABLET || noImprimir() ? `<label class="no-imp" title="Para tablets sin tiquera: la venta se guarda igual"><input type="checkbox" id="v-noimp" ${noImprimir() ? 'checked' : ''}> No imprimir en este equipo</label>` : ''}
       <span class="espacio"></span>
       <button class="btn btn-primario" id="v-nueva">Nueva venta</button>
     </div></div></div>`;
   $('v-imprimir').onclick = () => window.print();
-  $('v-noimp').onchange = e => { ponerNoImprimir(e.target.checked); $('v-imprimir').textContent = e.target.checked ? 'Imprimir ticket' : 'Imprimir otra vez';
+  if ($('v-noimp')) $('v-noimp').onchange = e => { ponerNoImprimir(e.target.checked); $('v-imprimir').textContent = e.target.checked ? 'Imprimir ticket' : 'Imprimir otra vez';
     toast(e.target.checked ? 'Este equipo ya no imprime solo. Las ventas se guardan igual.' : 'Este equipo vuelve a imprimir el ticket'); };
   $('v-nueva').onclick = () => { raiz.innerHTML = ''; };
   if (!noImprimir()) setTimeout(() => window.print(), 300);
