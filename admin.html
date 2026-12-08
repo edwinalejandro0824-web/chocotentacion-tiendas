@@ -455,7 +455,7 @@
     #impresion.p58 .r span:last-child{flex:none}
     #impresion.p58 .r span:first-child{min-width:0;overflow:hidden}
   }
-.no-imp{display:flex;align-items:center;gap:6px;font-size:13px;color:var(--suave);cursor:pointer;margin-left:8px}.rc-desg{margin:6px 0} .rc-desg .rc-top td{font-weight:700;background:#fff4e0} .rc-calc{display:block;grid-column:1/-1;color:var(--suave);margin:-4px 0 4px} .rc-inc{margin:4px 0 8px}</style>
+.no-imp{display:flex;align-items:center;gap:6px;font-size:13px;color:var(--suave);cursor:pointer;margin-left:8px}.rc-desg{margin:6px 0} .rc-desg .rc-top td{font-weight:700;background:#fff4e0} .rc-calc{display:block;grid-column:1/-1;color:var(--suave);margin:-4px 0 4px} .rc-inc{margin:4px 0 8px}.cx-cab{display:flex;gap:12px;align-items:flex-start;flex-wrap:wrap;margin-bottom:6px} .fila-botones{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:8px 0} .tachado td{text-decoration:line-through;opacity:.6}</style>
 <!-- Tamaño de hoja según la tiquera de la tienda; lo llena entrarTienda(). -->
 <style id="estilo-papel"></style>
 </head>
@@ -578,6 +578,7 @@
           <button class="adm-tab" data-tab="compras" data-mod="1">🛒 Compras</button>
           <button class="adm-tab" data-tab="cierres">Cierres de caja</button>
           <button class="adm-tab" data-tab="proveedores" data-mod="1">Gastos y pagos</button>
+          <button class="adm-tab" data-tab="porcobrar" data-mod="1">💳 Por cobrar</button>
           <button class="adm-tab" data-tab="clientes" data-mod="1">Clientes</button>
           <button class="adm-tab" data-tab="reportes" data-mod="1">Reportes</button>
           <button class="adm-tab" data-tab="evaluacion" data-mod="1">⭐ Evaluación</button>
@@ -772,11 +773,11 @@ const api = {
       q('pos_precios_opciones', 'opcion_id,tienda_id,precio_usd,disponible').eq('tienda_id', tiendaId),
       q('pos_producto_grupos', 'producto_id,grupo_id,incluidas,obligatorio,permite_extras,valor_incluido_usd,orden'),
       q('pos_promociones', 'id,tienda_id,nombre,variante_id,cantidad,precio_usd,activa').eq('tienda_id', tiendaId).eq('activa', true),
-      q('pos_formas_pago', 'id,nombre,moneda,pide_referencia,pide_banco,da_vuelto,es_efectivo,orden').eq('activa', true).order('orden'),
+      q('pos_formas_pago', 'id,nombre,moneda,pide_referencia,pide_banco,da_vuelto,es_efectivo,orden,es_credito,tiendas').eq('activa', true).order('orden'),
     ]);
     const err = res.find(r => r.error); if (err) throw err.error;
     const [categorias, productos, variantes, precios, grupos, opciones, precios_opciones, producto_grupos, promociones, formas_pago] = res.map(r => r.data);
-    return { categorias, productos, variantes, precios, grupos, opciones, precios_opciones, producto_grupos, promociones, formas_pago };
+    return { categorias, productos, variantes, precios, grupos, opciones, precios_opciones, producto_grupos, promociones, formas_pago, tienda_id: tiendaId };
   },
   async tasa() {
     if (DEMO) return { tasa: 911.6243, fecha: '2026-11-13', fuente: 'bcv' };
@@ -828,7 +829,8 @@ function prepararCatalogo(c) {
     grupo: new Map(c.grupos.map(g => [g.id, g])),
     opcion: new Map(c.opciones.map(o => [o.id, o])),
     promos: c.promociones || [],
-    formas: [...c.formas_pago].sort((a, b) => a.orden - b.orden),
+    // 08/12/2026: las formas "Por cobrar – …" (crédito) solo salen en las tiendas que las usan
+    formas: [...c.formas_pago].filter(f => !f.tiendas || !c.tienda_id || f.tiendas.includes(c.tienda_id)).sort((a, b) => a.orden - b.orden),
   };
   for (const v of variantes) { if (!d.varsDe.has(v.producto_id)) d.varsDe.set(v.producto_id, []); d.varsDe.get(v.producto_id).push(v); }
   for (const pg of c.producto_grupos) { if (!d.gruposDe.has(pg.producto_id)) d.gruposDe.set(pg.producto_id, []); d.gruposDe.get(pg.producto_id).push({ ...pg, valor_incluido_usd: Number(pg.valor_incluido_usd) }); }
@@ -1717,7 +1719,9 @@ function demoCerrarTurno(tiendaId, billetes, otros, notas) {
   if (!t) throw new Error('No hay caja abierta en esta tienda');
   const contado = {}, falta = [];
   for (const f of S.d.formas) {
-    if (f.es_efectivo) contado[f.id] = sumarBilletes(billetes[f.moneda.toLowerCase()]);
+    if (f.es_credito) { const t0 = DEMO_TURNOS.find(x => x.tienda_id === tiendaId && x.estado === 'abierto');
+      contado[f.id] = r2(DEMO_VENTAS.filter(v => v.turno_id === t0?.id && v.estado !== 'anulada').flatMap(v => v.pagos).filter(p => p.forma === f.nombre).reduce((a, p) => a + p.monto, 0)); }
+    else if (f.es_efectivo) contado[f.id] = sumarBilletes(billetes[f.moneda.toLowerCase()]);
     else if (otros[f.id] == null) falta.push(f.nombre); else contado[f.id] = r2(otros[f.id]);
   }
   if (falta.length) throw new Error('Falta indicar el monto de: ' + falta.join(', '));
@@ -1913,7 +1917,7 @@ function abrirEntregaDinero(despues) {
 function abrirCierre() {
   if (S.carrito.length) return toast('Hay una venta sin cobrar. Cóbrala o vacíala antes de cerrar la caja.', true);
   const raiz = $('modal-raiz');
-  const otras = S.d.formas.filter(f => !f.es_efectivo);
+  const otras = S.d.formas.filter(f => !f.es_efectivo && !f.es_credito);   // lo "por cobrar" no se cuenta: queda en Administrar → Por cobrar
   raiz.innerHTML = `<div class="fondo"><form class="modal" style="width:min(860px,100%)" id="f-cierre">
     <div class="modal-cab"><h3 class="titulo">Cerrar caja #${esc(S.turno.numero)} · ${esc(S.turno.cajero || '')}</h3>
       <p>Cuenta todo lo que hay y escríbelo. Lo que declares queda guardado y no se puede cambiar.</p></div>
@@ -2350,7 +2354,7 @@ async function recargarVenta() {
 function pintarAdmin() {
   document.querySelectorAll('.adm-tab').forEach(b => b.classList.toggle('activa', b.dataset.tab === A.tab));
   const vistas = { cajas: pintarAdmCajas, nomina: pintarAdmNomina, evaluacion: pintarAdmEvaluacion, solpe: pintarAdmSolpe, compras: pintarAdmCompras, portienda: pintarAdmPortienda, panel: pintarAdmPanel, productos: pintarAdmProductos, opciones: pintarAdmOpciones, inventario: pintarAdmInventario,
-    cierres: pintarAdmCierres, gastos: pintarAdmGastos, proveedores: pintarAdmProveedores, clientes: pintarAdmClientes,
+    cierres: pintarAdmCierres, gastos: pintarAdmGastos, proveedores: pintarAdmProveedores, porcobrar: pintarAdmPorCobrar, clientes: pintarAdmClientes,
     reportes: pintarAdmReportes, usuarios: pintarAdmUsuarios, clave: pintarAdmClave, dispositivos: pintarAdmDispositivos };
   const f = vistas[A.tab] || pintarAdmProductos;
   if (DEMO || !CARGA[A.tab]) return f();
@@ -5507,6 +5511,109 @@ function bloqueIncluidos(pz, costo) {
     <tr class="tot"><td colspan="2">Costo con lo incluido (promedio)</td><td class="der">${usd(total)}${m != null ? ` · margen <b class="${colMargen(m)}">${Math.round(m)}%</b>` : ''}</td></tr></tbody></table></div>`;
 }
 
+
+/* ---------- POR COBRAR (08/12/2026, dueño) ----------
+   Clientes a crédito (hoy: Única, convenio "Barquillas Unik" en 2.0). La cajera cobra con la forma "Por cobrar – Única":
+   no descuadra la caja y la deuda queda aquí. La líder carga los pagos que hace Única (semanal). Etapa 65. */
+const CXC = { todas: false, abierta: null, datos: null };
+function cxcDemo() {
+  if (!DX.cxc) {
+    const hoy = hoyVE(), ventas = [];
+    for (let i = 0; i < 9; i++) ventas.push({ venta_id: 9000 + i, fecha: sumarDias(hoy, -Math.floor(i * 1.3)) + 'T15:0' + (i % 6) + ':00', numero: 1300 + i, tienda_id: S.tienda.id,
+      cliente: ['LUIS REINA', 'CARMEN BRACHO', 'HECTOR PETIT', 'ANA RUIZ'][i % 4], cedula: 'V1' + (2345678 + i), monto: i % 3 ? 0.75 : 1.5, total_venta: i % 3 ? 0.75 : 1.5 });
+    DX.cxc = { cuentas: [{ id: 1, nombre: 'Única', nota: 'Convenio Barquillas Unik: paga semanal', activa: true, tiendas_forma: [S.tienda.id], ventas,
+      cobros: [{ id: 1, fecha: sumarDias(hoy, -6), tienda_id: S.tienda.id, monto_usd: 1.5, metodo: 'Transferencia', moneda: 'VES', monto_bs: 1350, tasa: 900, referencia: '004512', usuario: 'Líder', anulado: false }] }] };
+  }
+  return DX.cxc;
+}
+const cxcSaldo = c => { const v = r2((c.ventas || []).reduce((a, x) => a + Number(x.monto), 0)), b = r2((c.cobros || []).filter(x => !x.anulado).reduce((a, x) => a + Number(x.monto_usd), 0));
+  return { vendido: v, cobrado: b, saldo: r2(v - b) }; };
+// Facturas cobradas / pendientes: los pagos se aplican a la factura más vieja primero
+function cxcFacturas(c) {
+  let pagado = cxcSaldo(c).cobrado;
+  return (c.ventas || []).slice().sort((a, b) => String(a.fecha).localeCompare(String(b.fecha))).map(v => { const m = Number(v.monto), ap = Math.min(m, Math.max(pagado, 0)); pagado = r2(pagado - ap);
+    return { ...v, abonado: r2(ap), falta: r2(m - ap), estado: m - ap < 0.005 ? 'cobrada' : ap > 0 ? 'abonada' : 'pendiente' }; });
+}
+async function pintarAdmPorCobrar() {
+  const cont = $('adm-contenido'), dueno = S.perfil?.rol === 'dueno', varias = dueno || (S.tiendas || []).length > 1;
+  const tid = CXC.todas && varias ? null : S.tienda.id;
+  if (!DEMO) { cont.innerHTML = '<div class="vacio">Cargando…</div>';
+    try { CXC.datos = await rpc('pos_cxc_datos', { p_tienda: tid }); } catch (e) { cont.innerHTML = `<div class="mensaje-error">No se pudo cargar: ${esc(e.message)}</div>`; return; } }
+  else CXC.datos = cxcDemo();
+  const cuentas = (CXC.datos.cuentas || []).filter(c => c.activa !== false || (c.ventas || []).length);
+  const tot = cuentas.reduce((a, c) => { const s = cxcSaldo(c); a.v += s.vendido; a.b += s.cobrado; a.s += s.saldo; return a; }, { v: 0, b: 0, s: 0 });
+  cont.innerHTML = `<div class="cx-cab"><div><h2 class="titulo">💳 Por cobrar</h2>
+      <p class="ayuda">Lo que nos deben los clientes a crédito. En la caja se cobra con la forma de pago <b>"Por cobrar – …"</b>: esa venta <b>no se cuenta en el cierre</b> (no sale faltante) y la deuda queda aquí. Cuando el cliente paga, la líder lo carga con <b>💵 Registrar pago</b> y la deuda baja (se aplica a las facturas más viejas primero).</p></div>
+      <span class="espacio"></span>${varias ? `<label class="op"><input type="checkbox" id="cx-todas" ${CXC.todas ? 'checked' : ''}> Ver todas mis tiendas</label>` : ''}
+      ${dueno && !DEMO ? '<button class="btn btn-sec" id="cx-nueva">+ Cliente a crédito</button>' : ''}</div>
+    <div class="kpis"><div class="kpi"><span>Nos deben</span><b class="num ${tot.s > 0.005 ? 'rojo' : 'verde'}">${usd(r2(tot.s))}</b></div>
+      <div class="kpi"><span>Vendido a crédito</span><b class="num">${usd(r2(tot.v))}</b></div><div class="kpi"><span>Ya cobrado</span><b class="num">${usd(r2(tot.b))}</b></div></div>
+    ${cuentas.length ? cuentas.map(c => tarjetaCxc(c, tid)).join('') : '<div class="vacio">No hay clientes a crédito todavía.</div>'}`;
+  const tt = $('cx-todas'); if (tt) tt.onchange = e => { CXC.todas = e.target.checked; pintarAdmPorCobrar(); };
+  const nv = $('cx-nueva'); if (nv) nv.onclick = () => editarCuentaCxc(null);
+  cont.querySelectorAll('[data-cx-abrir]').forEach(b => b.onclick = () => { const id = Number(b.dataset.cxAbrir); CXC.abierta = CXC.abierta === id ? null : id; pintarAdmPorCobrar(); });
+  cont.querySelectorAll('[data-cx-pagar]').forEach(b => b.onclick = () => cobrarCxc(cuentas.find(c => c.id === Number(b.dataset.cxPagar)), tid));
+  cont.querySelectorAll('[data-cx-copiar]').forEach(b => b.onclick = () => copiarTexto(textoCuentaCxc(cuentas.find(c => c.id === Number(b.dataset.cxCopiar)), tid)));
+  cont.querySelectorAll('[data-cx-edit]').forEach(b => b.onclick = () => editarCuentaCxc(cuentas.find(c => c.id === Number(b.dataset.cxEdit))));
+  cont.querySelectorAll('[data-cx-foto]').forEach(b => b.onclick = () => verComprobante(b.dataset.cxFoto));
+  cont.querySelectorAll('[data-cx-anular]').forEach(b => b.onclick = async () => {
+    const motivo = prompt('¿Por qué se anula este pago recibido? (la deuda vuelve a subir)'); if (!motivo || !motivo.trim()) return;
+    try { if (DEMO) { const x = cuentas.flatMap(c => c.cobros).find(x => x.id === Number(b.dataset.cxAnular)); x.anulado = true; x.motivo_anulacion = motivo; guardarDemo(); }
+      else await rpc('pos_cxc_cobro_anular', { p_id: Number(b.dataset.cxAnular), p_motivo: motivo });
+      toast('Pago anulado'); pintarAdmPorCobrar(); } catch (e) { toast(e.message, true); } });
+}
+function tarjetaCxc(c, tid) {
+  const s = cxcSaldo(c), fs = cxcFacturas(c), pend = fs.filter(f => f.estado !== 'cobrada'), abierta = CXC.abierta === c.id, anular = ['dueno', 'gerente'].includes(S.perfil?.rol);
+  const ult = (c.cobros || []).filter(x => !x.anulado).at(-1);
+  return `<section class="graf"><div class="cx-cab"><div><h3 style="margin:0">${esc(c.nombre)}${c.rif ? ` <small class="chico">${esc(c.rif)}</small>` : ''}</h3>
+      <p class="ayuda" style="margin:2px 0">${pend.length} factura${pend.length === 1 ? '' : 's'} por cobrar${pend.length ? ` · la más vieja del ${fechaCorta(String(pend[0].fecha).slice(0, 10))}` : ''}${ult ? ` · último pago ${fechaCorta(ult.fecha)} (${usd(ult.monto_usd)})` : ''}${c.nota ? ` · ${esc(c.nota)}` : ''}</p></div>
+      <span class="espacio"></span><b class="num ${s.saldo > 0.005 ? 'rojo' : 'verde'}" style="font-size:22px">Debe ${usd(s.saldo)}</b></div>
+    <div class="fila-botones"><button class="btn btn-primario" data-cx-pagar="${c.id}" ${tid == null || s.saldo <= 0.005 ? 'disabled title="' + (tid == null ? 'Escoge una tienda (quita Ver todas)' : 'No debe nada') + '"' : ''}>💵 Registrar pago de ${esc(c.nombre)}</button>
+      <button class="btn btn-sec" data-cx-copiar="${c.id}">📋 Copiar estado de cuenta (WhatsApp)</button>
+      <button class="btn btn-sec" data-cx-abrir="${c.id}">${abierta ? '▾ Ocultar detalle' : '▸ Ver facturas y pagos'}</button>
+      ${S.perfil?.rol === 'dueno' && !DEMO ? `<button class="link" data-cx-edit="${c.id}">✏️ Editar cliente</button>` : ''}</div>
+    ${abierta ? `<h4>Facturas (${fs.length})</h4><table class="tabla-simple num"><thead><tr><th>Fecha</th><th>N°</th>${tid == null ? '<th>Tienda</th>' : ''}<th>Cliente del ticket</th><th class="der">Monto</th><th class="der">Falta</th><th>Estado</th></tr></thead><tbody>
+      ${fs.slice().reverse().map(f => `<tr><td>${esc(fechaHora(f.fecha))}</td><td>${f.numero}</td>${tid == null ? `<td>${esc(tiendaNombre(f.tienda_id))}</td>` : ''}<td>${esc(f.cliente || '')} <small class="chico">${esc(f.cedula || '')}</small></td>
+        <td class="der">${usd(f.monto)}</td><td class="der">${f.falta > 0.005 ? usd(f.falta) : '—'}</td><td><b class="${f.estado === 'cobrada' ? 'verde' : f.estado === 'abonada' ? 'naranja' : 'rojo'}">${{ cobrada: 'Cobrada', abonada: 'Abonada', pendiente: 'Por cobrar' }[f.estado]}</b></td></tr>`).join('') || `<tr><td colspan="7" class="vacio">Sin facturas</td></tr>`}</tbody></table>
+      <h4>Pagos recibidos (${(c.cobros || []).length})</h4><table class="tabla-simple num"><thead><tr><th>Fecha</th>${tid == null ? '<th>Tienda</th>' : ''}<th>Cómo</th><th class="der">Monto</th><th>Referencia</th><th>Cargó</th><th></th></tr></thead><tbody>
+      ${(c.cobros || []).slice().reverse().map(x => `<tr class="${x.anulado ? 'tachado' : ''}"><td>${esc(fechaCorta(x.fecha))}</td>${tid == null ? `<td>${esc(tiendaNombre(x.tienda_id))}</td>` : ''}<td>${esc(x.metodo || '')}</td>
+        <td class="der">${usd(x.monto_usd)}${x.moneda === 'VES' && x.monto_bs ? `<br><small class="chico">Bs. ${fmt.format(x.monto_bs)} a ${fmt.format(x.tasa)}</small>` : ''}</td><td>${esc(x.referencia || '')}</td><td>${esc(x.usuario || '')}</td>
+        <td>${x.anulado ? `<small class="rojo">Anulado: ${esc(x.motivo_anulacion || '')}</small>` : `${x.foto_path ? `<button class="link" data-cx-foto="${esc(x.foto_path)}">📷</button>` : ''}${anular ? ` <button class="link rojo" data-cx-anular="${x.id}">Anular</button>` : ''}`}</td></tr>`).join('') || `<tr><td colspan="7" class="vacio">Todavía no ha pagado nada</td></tr>`}</tbody></table>` : ''}
+  </section>`;
+}
+function textoCuentaCxc(c, tid) {
+  const s = cxcSaldo(c), pend = cxcFacturas(c).filter(f => f.estado !== 'cobrada');
+  return [`*Estado de cuenta – ${c.nombre}*`, `${tid == null ? 'Todas las tiendas' : tiendaNombre(tid)} · al ${fechaCorta(hoyVE())}`, '',
+    `Facturas por cobrar (${pend.length}):`, ...pend.map(f => `• ${fechaCorta(String(f.fecha).slice(0, 10))} · N° ${f.numero} · ${usd(f.falta)}${f.estado === 'abonada' ? ' (resta)' : ''}`), '',
+    `Total facturado: ${usd(s.vendido)}`, `Pagado: ${usd(s.cobrado)}`, `*Saldo a pagar: ${usd(s.saldo)}*`, S.tasa?.tasa ? `(Bs. ${fmt.format(r2(s.saldo * S.tasa.tasa))} a tasa BCV ${fmt.format(S.tasa.tasa)})` : ''].filter(x => x !== null).join('\n');
+}
+function cobrarCxc(c, tid) {
+  const s = cxcSaldo(c);
+  abrirPago({ titulo: `Pago recibido de ${c.nombre}`, sub: `${esc(tiendaNombre(tid))} · debe <b>${usd(s.saldo)}</b>`, tienda: tid, sugerido: s.saldo, maximo: r2(s.saldo + 1), conNota: true,
+    ayuda: 'Es dinero que ENTRA (lo que paga el cliente). No se manda al balance como gasto: la venta ya se contó el día que se hizo.',
+    guardar: async p => {
+      if (DEMO) { c.cobros.push({ id: nid(), fecha: p.fecha, tienda_id: tid, monto_usd: p.usd, metodo: p.metodo, moneda: p.moneda, monto_bs: p.monto_bs, tasa: p.tasa, referencia: p.referencia, nota: p.nota, usuario: S.perfil.nombre, anulado: false }); guardarDemo(); }
+      else await rpc('pos_cxc_cobrar', { p_clave: A.clave, p_tienda: tid, p_cuenta: c.id, p });
+      pintarAdmPorCobrar(); } });
+}
+function editarCuentaCxc(c) {
+  const ts = (S.tiendas || []), sel = new Set(c?.tiendas_forma || [S.tienda.id]);
+  const r = abrirModal(`<form id="f-cx"><div class="modal-cab"><h3 class="titulo">${c ? 'Editar' : 'Nuevo'} cliente a crédito</h3><p>En la caja sale la forma de pago <b>"Por cobrar – nombre"</b> solo en las tiendas que marques.</p></div>
+    <div class="modal-cuerpo"><div class="dos-campos"><label class="campo"><span>Nombre *</span><input id="cx-n" class="txt" value="${esc(c?.nombre || '')}"></label>
+      <label class="campo"><span>RIF / C.I.</span><input id="cx-r" class="txt" value="${esc(c?.rif || '')}"></label></div>
+      <div class="dos-campos"><label class="campo"><span>Teléfono</span><input id="cx-t" class="txt" value="${esc(c?.telefono || '')}"></label>
+      <label class="campo"><span>Nota (ej. paga semanal)</span><input id="cx-o" class="txt" value="${esc(c?.nota || '')}"></label></div>
+      <div class="campo"><span>Tiendas donde se le puede vender a crédito</span><div class="opciones">${ts.map(t => `<label class="op"><input type="checkbox" class="cx-ti" value="${t.id}" ${sel.has(t.id) ? 'checked' : ''}> ${esc(t.nombre)}</label>`).join('')}</div></div>
+      ${c ? `<label class="op"><input type="checkbox" id="cx-a" ${c.activa !== false ? 'checked' : ''}> Activo (si lo apagas, ya no sale en la caja; la deuda se sigue viendo)</label>` : ''}</div>
+    <div class="modal-pie"><button type="button" class="btn btn-sec" id="cx-x">Cancelar</button><span class="espacio"></span><button class="btn btn-primario">Guardar</button></div></form>`, 560);
+  r.querySelector('#cx-x').onclick = cerrarModal;
+  r.querySelector('#f-cx').onsubmit = e => { e.preventDefault(); const g = id => r.querySelector(id).value.trim();
+    const p = { id: c?.id || null, nombre: g('#cx-n'), rif: g('#cx-r'), telefono: g('#cx-t'), nota: g('#cx-o'), activa: c ? r.querySelector('#cx-a').checked : true,
+      tiendas: [...r.querySelectorAll('.cx-ti:checked')].map(x => Number(x.value)) };
+    if (!p.nombre) return toast('Escribe el nombre', true); if (!p.tiendas.length) return toast('Marca al menos una tienda', true);
+    guardando(r.querySelector('.btn-primario'), async () => { await rpc('pos_cxc_guardar_cuenta', { p }); cerrarModal(); toast('Guardado. En la caja sale al recargar el menú.'); pintarAdmPorCobrar(); }); };
+}
+
 /* ---------- GASTOS ---------- */
 const GAS = { mes: null };
 function pintarAdmGastos() {
@@ -7362,7 +7469,7 @@ const PERMISOS = [
   ['Caja', [['anular', 'Anular ventas']]],
   ['Administrar', [['sin_clave', 'Entra a Administrar con su propio usuario (sin pedirle la clave de administrador)'], ['panel', 'Panel (ventas y números de la tienda)'], ['productos', 'Productos: cambiar nombres, tamaños y precios, y quitarlos del menú'],
     ['opciones', 'Toppings y sabores'], ['portienda', 'Qué vende cada tienda (productos y materia prima)'], ['cierres', 'Cierres de caja'],
-    ['gastos', 'Gastos y pagos (presupuesto, plan de pagos, facturas y proveedores)'], ['clientes', 'Clientes'], ['reportes', 'Reportes'], ['banco', '🏦 Banco y disponible (ver las cuentas y crearlas)'], ['ventas_abiertas', 'Ver en el Reporte general las ventas de una caja que sigue ABIERTA (si no, salen al cerrarla)'],
+    ['gastos', 'Gastos y pagos (presupuesto, plan de pagos, facturas y proveedores)'], ['clientes', 'Clientes'], ['reportes', 'Reportes'], ['banco', '🏦 Banco y disponible (ver las cuentas y crearlas)'], ['cxc', '💳 Por cobrar: ver lo que deben los clientes a crédito (ej. Única) y cargar sus pagos'], ['ventas_abiertas', 'Ver en el Reporte general las ventas de una caja que sigue ABIERTA (si no, salen al cerrarla)'],
     ['evaluacion', 'Evaluar al equipo de su tienda'], ['cajas', 'Registrar o quitar la computadora de la caja']]],
   ['Compras', [['inv_pedidos', 'Hacer pedidos de materia prima'], ['compras_aprobar', 'Aprobar pedidos y ver el consolidado de todas las tiendas'], ['solpe', 'Hacer solicitudes de pago']]],
   ['Inventario', [['inventario', 'Ver existencias y movimientos'], ['inv_recibir', 'Recibir mercancía'], ['inv_mermas', 'Registrar mermas'], ['inv_conteo', 'Conteo físico (ajuste de inventario)'],
@@ -7379,7 +7486,7 @@ function permBase(rol) {
     cajera: k => ['anular', 'productos', 'opciones', 'prod_crear', 'prod_opciones', 'categorias', 'grupos', 'recetas', 'inventario', 'inv_recibir', 'inv_mermas', 'inv_conteo', 'inv_pedidos', 'inv_produccion', 'inv_editar'].includes(k),
     produccion: k => ['sin_clave', 'recetas', 'inventario', 'inv_recibir', 'inv_mermas', 'inv_conteo', 'inv_pedidos', 'inv_produccion', 'inv_editar'].includes(k),
     nomina: k => ['nomina', 'bonos', 'postulaciones', 'solpe'].includes(k), mercadeo: k => k === 'solpe',
-    contadora: k => ['banco', 'sin_clave', 'panel', 'cierres', 'gastos', 'reportes', 'solpe'].includes(k),
+    contadora: k => ['banco', 'sin_clave', 'panel', 'cierres', 'gastos', 'reportes', 'solpe', 'cxc'].includes(k),
     fabrica: k => ['banco', 'sin_clave', 'panel', 'gastos', 'reportes', 'solpe', 'inv_pedidos', 'compras_aprobar', 'inventario', 'inv_recibir', 'inv_mermas', 'inv_conteo', 'inv_produccion', 'inv_editar', 'recetas'].includes(k) }[rol];
   return si ? Object.fromEntries(PERM_KEYS.map(k => [k, si(k)])) : null;
 }
@@ -7396,7 +7503,7 @@ function puede(k) {
 }
 // Cada pestaña se ve si la persona tiene AL MENOS UNA de estas funciones
 const TAB_PERM = { panel: ['panel'], productos: ['productos'], opciones: ['opciones'], portienda: ['portienda'], inventario: ['inventario', 'inv_recibir', 'inv_mermas', 'inv_conteo', 'inv_produccion', 'inv_editar', 'recetas'],
-  cierres: ['cierres'], proveedores: ['gastos'], compras: ['inv_pedidos', 'compras_aprobar', 'solpe'], clientes: ['clientes'], reportes: ['reportes'], evaluacion: ['evaluacion'],
+  cierres: ['cierres'], proveedores: ['gastos'], porcobrar: ['cxc'], compras: ['inv_pedidos', 'compras_aprobar', 'solpe'], clientes: ['clientes'], reportes: ['reportes'], evaluacion: ['evaluacion'],
   cajas: ['cajas'], nomina: ['nomina', 'bonos', 'postulaciones'] };
 const puedeTab = tab => !TAB_PERM[tab] || TAB_PERM[tab].some(puede);
 const INV_PERM = { existencias: 'inventario', movs: 'inventario', recibir: 'inv_recibir', despachar: 'inv_recibir', produccion: 'inv_produccion', merma: 'inv_mermas',
