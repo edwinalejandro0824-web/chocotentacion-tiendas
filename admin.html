@@ -4383,10 +4383,11 @@ function consumoItem(it) {
 }
 const costoInsumo = id => DX.insumos.find(i => i.id === id)?.costo_usd || 0;
 // 08/12/2026 (mamá del dueño): MISMO semáforo en Recetas, Lista completa y Panel. Se mide el % que se come la materia prima
-// del precio sin IVA: verde hasta 35 % (margen 65 % o más), naranja hasta 45 % (margen 55–65 %), rojo más de 45 % (margen < 55 %).
-const colMargen = m => m == null ? '' : m >= 65 ? 'verde' : m >= 55 ? 'naranja' : 'rojo';
-const LEYENDA_SEMAFORO = `<p class="ayuda leyenda-sem">🚦 <b>Semáforo del margen</b> (sobre el precio sin IVA): <b class="verde">verde</b> = la materia prima es 35 % o menos del precio (margen 65 % o más) ·
-  <b class="naranja">naranja</b> = entre 35 % y 45 % (margen 55–65 %) · <b class="rojo">rojo</b> = más de 45 % (margen menos de 55 %): revisar receta, costo del insumo o precio.</p>`;
+// del precio sin IVA. CAMBIO 08/12/2026 (dueño): verde hasta 42 % (meta 40–42 %), naranja 43–45 %, rojo 46 % o más (redondeado).
+const colorMP = p => p == null ? '' : Math.round(p) <= 42 ? 'verde' : Math.round(p) <= 45 ? 'naranja' : 'rojo';
+const colMargen = m => m == null ? '' : colorMP(100 - m);
+const LEYENDA_SEMAFORO = `<p class="ayuda leyenda-sem">🚦 <b>Semáforo del margen</b> (sobre el precio sin IVA): <b class="verde">verde</b> = la materia prima es hasta 42 % del precio (la meta es 40–42 %; margen 58 % o más) ·
+  <b class="naranja">naranja</b> = 43 % a 45 % (margen 55–57 %) · <b class="rojo">rojo</b> = 46 % o más (margen 54 % o menos): revisar receta, costo del insumo o precio.</p>`;
 const fmtU = v => '$' + new Intl.NumberFormat('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 5 }).format(v || 0);
 const costoPieza = clave => (DX.recetas[clave] || []).reduce((a, r) => a + r.cantidad * costoInsumo(r.insumo_id), 0);
 // Lo que lleva incluido un producto y escoge la cajera (sirope, topping, sabor): costo de cada grupo (mín., máx. y promedio × incluidas)
@@ -4416,7 +4417,7 @@ function piezasCompuestos() {
     const avisos = [];
     if (!filas.length && !reemDe(pz)) avisos.push('sin receta');
     if (filas.some(f => !(f.cu > 0))) avisos.push('insumo con costo 0');
-    if (margen != null && filas.length && margen < 55) avisos.push('margen bajo');
+    if (margen != null && filas.length && colMargen(margen) === 'rojo') avisos.push('margen bajo');
     if (margen != null && margen < 0) avisos.push('pierde plata');
     return { ...pz, filas, costo, margen, avisos };
   });
@@ -4876,7 +4877,7 @@ function pintarAdmPanel() {
     PANEL.costos.filter(x => !tid || x.tienda_id === tid).forEach(x => { const y = m.get(x.producto) || { producto: x.producto, cant: 0, venta: 0, base: 0, costo: 0 };
       y.cant += x.cant; y.venta += x.venta_usd; y.base += x.base_usd; y.costo += x.costo_usd; m.set(x.producto, y); });
     return [...m.values()].map(y => ({ ...y, pct: y.base > 0 ? y.costo * 100 / y.base : null })).sort((a, b) => b.venta - a.venta); })();
-  const pctMP = base > 0 ? costo * 100 / base : null, colMP = p => p == null ? '' : p <= 35 ? 'ok' : p <= 45 ? 'abierta' : 'mal';
+  const pctMP = base > 0 ? costo * 100 / base : null, colMP = p => p == null ? '' : ({ verde: 'ok', naranja: 'abierta', rojo: 'mal' })[colorMP(p)];
   cont.innerHTML = `
     <div class="adm-barra"><p>${DEMO ? 'Datos de ejemplo del demo: 3 semanas de ventas del Sambil, más lo que vendas tú.' : 'Resumen de ventas, costos y caja. Elige el período y la tienda.'}</p><span class="espacio"></span>
       <select id="pn-periodo" class="sel corto">${[['hoy', 'Hoy'], ['ayer', 'Ayer'], ['semana', 'Esta semana (lunes a hoy)'], ['7', 'Últimos 7 días'], ['mes', 'Este mes'], ['mesant', 'Mes pasado'], ['30', 'Últimos 30 días'], ['otro', '📅 Escoger fechas…']].map(([k, n]) => `<option value="${k}" ${PANEL.periodo === k ? 'selected' : ''}>${n}</option>`).join('')}</select>
@@ -4906,7 +4907,7 @@ function pintarAdmPanel() {
         <td class="der">${x.n ? usd(x.base) : '—'}</td><td class="der">${x.n ? usd(x.costo) : '—'}</td><td class="der">${x.pct == null ? '—' : `<span class="badge ${colMP(x.pct)}">${fmt.format(r2(x.pct))} %</span>`}</td>
         <td class="der ${x.dif < -0.009 ? 'rojo' : ''}">${x.n ? usd(x.dif) : 'Todavía no usa el sistema'}</td></tr>`).join('')}
     </tbody></table></section>
-    <section class="graf"><h4>Costo de materia prima por producto <small>${tid ? esc(tiendaNombre(tid) || '') : 'todas las tiendas'} · ${fechaCorta(desde)} al ${fechaCorta(hasta)} · verde hasta 35 %, naranja hasta 45 %, rojo más</small></h4>
+    <section class="graf"><h4>Costo de materia prima por producto <small>${tid ? esc(tiendaNombre(tid) || '') : 'todas las tiendas'} · ${fechaCorta(desde)} al ${fechaCorta(hasta)} · verde hasta 42 %, naranja 43–45 %, rojo 46 % o más</small></h4>
       ${cprod == null ? '<p class="vacio">Calculando el costo de cada producto…</p>' : `<div class="adm-barra" style="margin:0 0 6px"><span class="espacio"></span><button class="btn btn-sec" id="pn-cmp-copiar">Copiar para Excel</button></div>
       <table class="tabla-simple num"><thead><tr><th>Producto</th><th class="der">Unidades</th><th class="der">Venta sin IVA</th><th class="der">Costo materia prima</th><th class="der">Costo por unidad</th><th class="der">% costo MP</th><th class="der">Margen</th></tr></thead><tbody>
       ${cprod.map(y => `<tr><td>${esc(y.producto)}</td><td class="der">${fmtCant(y.cant)}</td><td class="der">${usd(y.base)}</td><td class="der">${usd(y.costo)}</td><td class="der">${y.cant ? usd(y.costo / y.cant) : '—'}</td>
