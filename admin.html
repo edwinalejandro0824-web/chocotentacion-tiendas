@@ -4104,7 +4104,8 @@ async function cargarClientesReal() {
 // Qué hay que cargar antes de pintar cada pestaña (solo versión real)
 const CARGA = {
   nomina: async () => { NOM.raiz = 'admin'; if (puede('nomina')) await cargarNominaReal(); },
-  panel: () => { PANEL.ckey = null; return cargarVentasReal(sumarDias(hoyVE(), -62), hoyVE()); },
+  // 08/12/2026: solo las fechas escogidas (antes 62 días de todas las tiendas = ~11 MB); los clientes nuevos los cuenta el servidor
+  panel: () => { PANEL.ckey = null; PANEL.nkey = null; const [d, h] = rangoPanel(); return cargarVentasReal(d, h); },
   inventario: async () => { await cargarInventarioReal(); await Promise.all([cargarPedidosReal(), cargarProveedoresReal()]); },
   gastos: () => { const m = (GAS.mes || mesVE()) + '-01', fin = sumarDias(sumarDias(m, 32).slice(0, 7) + '-01', -1);
     return cargarVentasReal(sumarDias(m, -1).slice(0, 8) + '01', fin < hoyVE() ? fin : hoyVE(), false, S.tienda.id); },
@@ -4870,7 +4871,12 @@ function pintarAdmPanel() {
   const costo = r2(vs.reduce((a, v) => a + costoVenta(v), 0)), gastos = gastosProrrateados(desde, hasta, tid);
   const utilidad = r2(base - costo - gastos), ticket = vs.length ? total / vs.length : 0;
   const primeras = new Map(); DEMO_VENTAS.filter(v => v.estado !== 'anulada').forEach(v => { if (!primeras.has(v.cliente_cedula) || v.fecha < primeras.get(v.cliente_cedula)) primeras.set(v.cliente_cedula, v.fecha); });
-  const clientes = new Set(vs.map(v => v.cliente_cedula)), nuevos = [...clientes].filter(c => diaVE(primeras.get(c)) >= desde).length;
+  const clientes = new Set(vs.map(v => v.cliente_cedula));
+  let nuevos = [...clientes].filter(c => diaVE(primeras.get(c)) >= desde).length;
+  if (!DEMO) { const nk = desde + '|' + hasta + '|' + (tid || '');
+    if (PANEL.nkey !== nk) { PANEL.nkey = nk; PANEL.nuevos = null;
+      rpc('pos_clientes_nuevos', { p_tienda: tid, p_desde: desde, p_hasta: hasta }).then(n => { if (PANEL.nkey === nk) { PANEL.nuevos = n; if (A.tab === 'panel') pintarAdmPanel(); } }).catch(() => {}); }
+    nuevos = PANEL.nuevos ?? '…'; }
   const turnos = DEMO_TURNOS.filter(t => t.estado === 'cerrado' && (!tid || t.tienda_id === tid) && diaVE(t.cerrado_en) >= desde && diaVE(t.cerrado_en) <= hasta);
   const dif = r2(turnos.reduce((a, t) => a + difCajaUsd(t), 0)), turnosMal = turnos.filter(t => Math.abs(difCajaUsd(t)) >= 0.01).length;
   // por día
