@@ -693,7 +693,24 @@ const api = {
       s.onload = ok; s.onerror = () => mal(new Error('No se pudo cargar Supabase. Revisa el internet.'));
       document.head.appendChild(s);
     });
-    sb = supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
+    // 08/12/2026: si el reloj de la compu está corrido, el "pase" de la sesión (dura 1 hora) llega vencido al servidor
+    // y la venta rebotaba ("JWT expired") hasta que se renovaba solo. Ahora: si el servidor dice que el pase venció,
+    // se pide uno nuevo y se repite ESA MISMA llamada una vez (el servidor la rechazó sin hacer nada, así que no se duplica).
+    let renovando = null;
+    const fetchConPase = async (url, init = {}) => {
+      const r = await fetch(url, init);
+      if (r.status !== 401 || !String(url).includes('/rest/v1/') || init.__repetido) return r;
+      let txt = ''; try { txt = await r.clone().text(); } catch (e) {}
+      if (!/JWT|expired|PGRST30/i.test(txt)) return r;
+      try {
+        renovando = renovando || sb.auth.refreshSession().finally(() => setTimeout(() => { renovando = null; }, 2000));
+        const { data } = await renovando;
+        const tok = data?.session?.access_token; if (!tok) return r;
+        const h = new Headers(init.headers || {}); h.set('Authorization', 'Bearer ' + tok);
+        return await fetch(url, { ...init, headers: h, __repetido: true });
+      } catch (e) { return r; }
+    };
+    sb = supabase.createClient(SUPABASE_URL, SUPABASE_KEY, { global: { fetch: fetchConPase } });
     // 24/11/2026: si la sesión se cae (se cerró en otro lado o venció el token) la pantalla NO sigue como si nada:
     // cualquier llamada sin permiso o el aviso de "sesión cerrada" muestra un cartel para volver a entrar.
     const _rpc = sb.rpc.bind(sb);
