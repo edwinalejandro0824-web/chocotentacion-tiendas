@@ -6779,50 +6779,100 @@ async function cargarCxpReal() {
   DX.cxp = d.cuentas.map(c => ({ ...c, monto_usd: num(c.monto_usd), pagado_usd: num(c.pagado_usd), pagos: (c.pagos || []).map(p => ({ ...p, usd: num(p.usd) })) }));
 }
 // ---- 🏦 LIBRO DE BANCO (etapa 55, 30/11/2026, dueño): cuánto hay disponible vs. lo que hay que pagar ----
-const BANCO = { cuenta: null };
+const BANCO = { cuenta: null, tienda: undefined };
 async function pintarBanco(c) {
   c.innerHTML = '<p class="ayuda">Cargando…</p>';
+  const tiendasB = conFabrica(S.tiendas || []), esD = S.perfil?.rol === 'dueno';
+  if (BANCO.tienda === undefined) BANCO.tienda = S.tienda?.id ?? null;
+  if (BANCO.tienda !== null && !tiendasB.some(t => t.id === BANCO.tienda)) BANCO.tienda = S.tienda?.id ?? null;
   let d, plan;
-  try { [d, plan] = await Promise.all([rpc('pos_banco_datos'), rpc('pos_plan_pagos', { p_clave: A.clave, p_tienda: S.tienda.id, p_hasta: sumarDias(hoyVE(), 7) })]); }
+  try { [d, plan] = await Promise.all([rpc('pos_banco_datos'),
+    rpc('pos_plan_pagos', { p_clave: A.clave, p_tienda: BANCO.tienda ?? S.tienda.id, p_hasta: sumarDias(hoyVE(), 7) }).catch(() => [])]); }
   catch (e) { c.innerHTML = `<p class="mensaje-error">${esc(e.message)}</p>`; return; }
-  const hoy = hoyVE(), cs = d.cuentas.map(x => ({ ...x, saldo: num(x.saldo), saldo_inicial_usd: num(x.saldo_inicial_usd) })), tasa = Number(S.tasa?.tasa || 0);
+  const hoy = hoyVE(), tasa = Number(S.tasa?.tasa || 0), selT = BANCO.tienda;
+  const todasCs = d.cuentas.map(x => ({ ...x, saldo: num(x.saldo), saldo_inicial_usd: num(x.saldo_inicial_usd) }));
+  const cs = selT === null ? todasCs : todasCs.filter(x => x.tienda_id === selT);
   const disp = r2(cs.reduce((a, x) => a + x.saldo, 0));
-  const pl = (plan || []).map(x => ({ ...x, saldo: num(x.saldo) }));
+  const pl = (plan || []).map(x => ({ ...x, saldo: num(x.saldo) })).filter(x => selT === null || x.tienda_id === selT);
   const hoyPagar = r2(pl.filter(x => x.vence <= hoy).reduce((a, x) => a + x.saldo, 0)), semana = r2(pl.reduce((a, x) => a + x.saldo, 0));
   const sem = (v, n) => v >= n ? `<span class="badge ok">Alcanza (sobran ${usd(v - n)})</span>` : `<span class="badge mal">Faltan ${usd(n - v)}</span>`;
   const cu = cs.find(x => x.id === BANCO.cuenta) || null;
-  c.innerHTML = `<p class="ayuda">Simulación de libro de banco: cada cuenta arranca con su <b>saldo inicial</b>; se le suman las <b>ventas</b> que entran por sus formas de cobro y se le restan los <b>pagos</b> hechos en el sistema por sus métodos, los que la contadora carga en el <b>balance</b> (si la marcas) y los movimientos a mano. Todo en dólares (Bs. a la tasa de cada venta o pago).</p>
-    <div class="kpis"><div class="kpi"><small>Disponible en todas las cuentas</small><b>${usd(disp)}</b>${tasa ? `<small>≈ ${ves(disp * tasa)}</small>` : ''}</div>
+  const ultSaldo = x => (x.movs || []).find(m => m.tipo === 'saldo');
+  const nomT = id => id ? (tiendasB.find(t => t.id === id)?.nombre || tiendaNombre(id) || '') : 'Todas (compartida)';
+  const enMoneda = x => x.moneda === 'VES' && tasa ? `<br><small class="ayuda">≈ ${ves(x.saldo * tasa)}</small>` : '';
+  const porTienda = selT !== null ? '' : (() => { const g = {}; todasCs.forEach(x => { const k = x.tienda_id || 0; g[k] = r2((g[k] || 0) + x.saldo); });
+    return Object.keys(g).length > 1 ? `<div class="kpis">${Object.entries(g).map(([k, v]) => `<div class="kpi"><small>${esc(nomT(Number(k) || null))}</small><b>${usd(v)}</b></div>`).join('')}</div>` : ''; })();
+  c.innerHTML = `<div class="adm-barra"><label class="campo" style="margin:0"><span>Tienda</span><select id="bc-tienda" class="sel">
+      ${(esD || tiendasB.length > 1) ? `<option value="" ${selT === null ? 'selected' : ''}>Todas las tiendas</option>` : ''}
+      ${tiendasB.map(t => `<option value="${t.id}" ${selT === t.id ? 'selected' : ''}>${esc(t.nombre)}</option>`).join('')}</select></label></div>
+    <p class="ayuda">Cada cuenta es de <b>una tienda</b>. Arranca con su saldo inicial; se le suman las <b>ventas</b> que entran por sus formas de cobro y se le restan los <b>pagos</b>. Cuando veas el banco, toca <b>💰 Cargar saldo de hoy</b> y escribe lo que dice el banco: el sistema se pone igual a ese saldo y anota la diferencia. Todo en dólares (Bs. a la tasa del día).</p>
+    <div class="kpis"><div class="kpi"><small>Disponible ${selT === null ? 'en todas las tiendas' : 'en ' + esc(nomT(selT))}</small><b>${usd(disp)}</b>${tasa ? `<small>≈ ${ves(disp * tasa)}</small>` : ''}</div>
       <div class="kpi"><small>Hay que pagar hoy (incluye vencido)</small><b>${usd(hoyPagar)}</b>${sem(disp, hoyPagar)}</div>
       <div class="kpi"><small>Por pagar hasta el ${fechaCorta(sumarDias(hoy, 7))}</small><b>${usd(semana)}</b>${sem(disp, semana)}</div></div>
+    ${porTienda}
     <div class="adm-barra"><h4 style="margin:0">Cuentas</h4><span class="espacio"></span><button class="btn btn-primario" id="bc-nueva">+ Cuenta</button></div>
-    <table class="tabla-simple num"><thead><tr><th>Cuenta</th><th>Tienda</th><th>Entra por</th><th>Sale por</th><th class="der">Saldo inicial</th><th class="der">Disponible</th><th></th></tr></thead><tbody>
-      ${cs.map(x => `<tr class="${cu?.id === x.id ? 'sel' : ''}"><td><b>${esc(x.nombre)}</b> <small class="ayuda">${esc(x.moneda)}</small></td><td>${x.tienda_id ? esc(tiendaNombre(x.tienda_id) || '') : 'Todas'}</td>
+    <table class="tabla-simple num"><thead><tr><th>Cuenta</th>${selT === null ? '<th>Tienda</th>' : ''}<th>Entra por</th><th>Sale por</th><th class="der">Último saldo real</th><th class="der">Disponible</th><th></th></tr></thead><tbody>
+      ${cs.map(x => { const u = ultSaldo(x); return `<tr class="${cu?.id === x.id ? 'sel' : ''}"><td><b>${esc(x.nombre)}</b> <small class="ayuda">${x.moneda === 'VES' ? 'Bs.' : '$'}</small></td>${selT === null ? `<td>${esc(nomT(x.tienda_id))}</td>` : ''}
         <td class="chico">${esc((x.formas || []).map(f => (d.formas || []).find(z => z.id === f)?.nombre).filter(Boolean).join(', ') || '—')}</td>
         <td class="chico">${esc([...(x.metodos || []), ...(x.recibe_balance ? ['pagos del balance'] : [])].join(', ') || '—')}</td>
-        <td class="der">${usd(x.saldo_inicial_usd)}<br><small class="ayuda">desde ${fechaCorta(x.fecha_inicial)}</small></td><td class="der"><b class="${x.saldo < 0 ? 'rojo' : ''}">${usd(x.saldo)}</b>${x.moneda === 'VES' && tasa ? `<br><small class="ayuda">≈ ${ves(x.saldo * tasa)}</small>` : ''}</td>
-        <td><button class="link" data-bver="${x.id}">Movimientos</button> <button class="link" data-bed="${x.id}">Editar</button></td></tr>`).join('') || '<tr><td colspan="7" class="vacio">Crea tus cuentas (ej.: Banco Venezuela Bs., Banesco, Efectivo $) con su saldo de hoy.</td></tr>'}</tbody></table>
+        <td class="der">${u ? `${u.moneda === 'VES' ? ves(num(u.saldo_real)) : usd(num(u.saldo_real))}<br><small class="ayuda">${fechaCorta(u.fecha)}</small>` : '<small class="ayuda">nunca</small>'}</td>
+        <td class="der"><b class="${x.saldo < 0 ? 'rojo' : ''}">${usd(x.saldo)}</b>${enMoneda(x)}</td>
+        <td><button class="btn btn-sec" data-bsal="${x.id}">💰 Cargar saldo de hoy</button> <button class="link" data-bver="${x.id}">Movimientos</button> <button class="link" data-bed="${x.id}">Editar</button></td></tr>`; }).join('')
+        || `<tr><td colspan="7" class="vacio">${selT === null ? 'Crea tus cuentas' : 'Esta tienda no tiene cuentas todavía. Toca + Cuenta'} (ej.: Banesco jurídica, Pago Móvil, Efectivo $) con su saldo de hoy.</td></tr>`}</tbody></table>
     ${cu ? `<section class="graf"><div class="adm-barra"><h4 style="margin:0">Movimientos · ${esc(cu.nombre)}</h4><span class="espacio"></span><button class="btn btn-sec" id="bc-mov">+ Movimiento a mano</button></div>
       <table class="tabla-simple num"><thead><tr><th>Fecha</th><th>Concepto</th><th class="der">Entra</th><th class="der">Sale</th><th></th></tr></thead><tbody>
       <tr><td>${fechaCorta(cu.fecha_inicial)}</td><td><b>Saldo inicial</b></td><td class="der">${usd(cu.saldo_inicial_usd)}</td><td></td><td></td></tr>
-      ${(cu.movs || []).slice(0, 300).map(m => `<tr><td>${fechaCorta(m.fecha)}</td><td>${esc(m.concepto)}${m.tipo === 'manual' ? ' <small class="ayuda">(a mano)</small>' : ''}</td>
-        <td class="der">${num(m.monto) > 0 ? usd(num(m.monto)) : ''}</td><td class="der">${num(m.monto) < 0 ? usd(-num(m.monto)) : ''}</td><td>${m.tipo === 'manual' ? `<button class="link rojo" data-bbor="${m.id}">Borrar</button>` : ''}</td></tr>`).join('')}</tbody></table></section>` : ''}`;
+      ${(cu.movs || []).slice(0, 300).map(m => `<tr${m.tipo === 'saldo' ? ' class="sel"' : ''}><td>${fechaCorta(m.fecha)}</td><td>${m.tipo === 'saldo' ? '💰 ' : ''}${esc(m.concepto)}${m.tipo === 'manual' ? ' <small class="ayuda">(a mano)</small>' : ''}</td>
+        <td class="der">${num(m.monto) > 0 ? usd(num(m.monto)) : ''}</td><td class="der">${num(m.monto) < 0 ? usd(-num(m.monto)) : ''}</td><td>${(m.tipo === 'manual' || m.tipo === 'saldo') ? `<button class="link rojo" data-bbor="${m.id}">Borrar</button>` : ''}</td></tr>`).join('')}</tbody></table></section>` : ''}`;
+  c.querySelector('#bc-tienda').onchange = e => { BANCO.tienda = e.target.value ? Number(e.target.value) : null; BANCO.cuenta = null; pintarBanco(c); };
   c.querySelectorAll('[data-bver]').forEach(b => b.onclick = () => { BANCO.cuenta = BANCO.cuenta === Number(b.dataset.bver) ? null : Number(b.dataset.bver); pintarBanco(c); });
+  c.querySelectorAll('[data-bsal]').forEach(b => b.onclick = () => {
+    const x = cs.find(z => z.id === Number(b.dataset.bsal)), bs = x.moneda === 'VES';
+    const r = abrirModal(`<form id="f-bs"><div class="modal-cab"><h3 class="titulo">💰 Saldo de hoy · ${esc(x.nombre)}</h3></div><div class="modal-cuerpo"><div id="bs-error" class="mensaje-error oculto"></div>
+      <p class="ayuda">Escribe lo que dice el banco ahora mismo. El sistema calculaba <b>${usd(x.saldo)}</b>${bs && tasa ? ` (≈ ${ves(x.saldo * tasa)})` : ''}; se anota la diferencia como ajuste.</p>
+      <div class="dos-campos"><label class="campo"><span>Saldo en el banco (${bs ? 'Bs.' : '$'}) *</span><input id="bs-m" class="txt num" inputmode="decimal" autofocus></label>
+        ${bs ? `<label class="campo"><span>Tasa (Bs. por $)</span><input id="bs-t" class="txt num" inputmode="decimal" value="${tasa ? fmt.format(tasa) : ''}"></label>` : ''}</div>
+      <label class="campo"><span>Fecha</span><input id="bs-f" type="date" class="txt" value="${hoyVE()}"></label>
+      <p class="ayuda" id="bs-eq"></p></div>
+      <div class="modal-pie"><button type="button" class="btn btn-sec" id="bs-x">Cancelar</button><span class="espacio"></span><button class="btn btn-primario">Guardar saldo</button></div></form>`, 520);
+    const eq = () => { const m = leerNum(r.querySelector('#bs-m').value), t = bs ? leerNum(r.querySelector('#bs-t').value) : 1;
+      r.querySelector('#bs-eq').innerHTML = m != null && t ? `Equivale a <b>${usd(m / t)}</b> · diferencia con el sistema: <b>${usd(r2(m / t - x.saldo))}</b>` : ''; };
+    r.querySelector('#bs-m').oninput = eq; if (bs) r.querySelector('#bs-t').oninput = eq;
+    r.querySelector('#bs-x').onclick = cerrarModal;
+    r.querySelector('#f-bs').onsubmit = e => { e.preventDefault(); const err = m => { r.querySelector('#bs-error').textContent = m; r.querySelector('#bs-error').classList.remove('oculto'); };
+      const m = leerNum(r.querySelector('#bs-m').value), t = bs ? leerNum(r.querySelector('#bs-t').value) : null;
+      if (m == null) return err('Escribe el saldo'); if (bs && !t) return err('Escribe la tasa');
+      guardando(r.querySelector('.btn-primario'), async () => {
+        const res = await rpc('pos_banco_saldo_real', { p_cuenta: x.id, p_saldo: m, p_moneda: x.moneda, p_tasa: t, p_fecha: r.querySelector('#bs-f').value || null });
+        cerrarModal(); toast(`Saldo guardado. Ajuste: ${usd(num(res.ajuste))}`); pintarBanco(c); }, err); };
+  });
   const editar = x => {
+    const tasaHoy = tasa || 0, mon0 = x?.moneda || 'VES';
     const r = abrirModal(`<form id="f-bc"><div class="modal-cab"><h3 class="titulo">${x ? 'Editar cuenta' : 'Nueva cuenta'}</h3></div><div class="modal-cuerpo"><div id="bc-error" class="mensaje-error oculto"></div>
       <div class="dos-campos"><label class="campo"><span>Nombre *</span><input id="bc-n" class="txt" value="${esc(x?.nombre || '')}" placeholder="Ej. Banesco jurídica Sambil"></label>
-        <label class="campo"><span>Moneda</span><select id="bc-m" class="sel"><option value="VES" ${x?.moneda !== 'USD' ? 'selected' : ''}>Bolívares</option><option value="USD" ${x?.moneda === 'USD' ? 'selected' : ''}>Dólares</option></select></label></div>
-      <div class="dos-campos"><label class="campo"><span>Tienda</span><select id="bc-t" class="sel"><option value="">Todas</option>${conFabrica(S.tiendas).map(t => `<option value="${t.id}" ${x?.tienda_id === t.id ? 'selected' : ''}>${esc(t.nombre)}</option>`).join('')}</select></label>
-        <label class="campo"><span>Saldo inicial en $ y desde qué fecha</span><div class="dos-campos"><input id="bc-s" class="txt num" inputmode="decimal" value="${x ? fmt.format(x.saldo_inicial_usd) : ''}"><input id="bc-f" type="date" class="txt" value="${x?.fecha_inicial || hoyVE()}"></div></label></div>
+        <label class="campo"><span>Moneda</span><select id="bc-m" class="sel"><option value="VES" ${mon0 !== 'USD' ? 'selected' : ''}>Bolívares</option><option value="USD" ${mon0 === 'USD' ? 'selected' : ''}>Dólares</option></select></label></div>
+      <div class="dos-campos"><label class="campo"><span>Tienda *</span><select id="bc-t" class="sel">${esD ? `<option value="" ${x && !x.tienda_id ? 'selected' : ''}>Todas (compartida)</option>` : ''}${tiendasB.map(t => `<option value="${t.id}" ${(x ? x.tienda_id === t.id : (selT ?? S.tienda?.id) === t.id) ? 'selected' : ''}>${esc(t.nombre)}</option>`).join('')}</select></label>
+        <label class="campo"><span>Desde qué fecha</span><input id="bc-f" type="date" class="txt" value="${x?.fecha_inicial || hoyVE()}"></label></div>
+      <div class="dos-campos"><label class="campo"><span id="bc-sl">Saldo inicial</span><input id="bc-s" class="txt num" inputmode="decimal" value=""></label>
+        <label class="campo" id="bc-tw"><span>Tasa (Bs. por $)</span><input id="bc-tasa" class="txt num" inputmode="decimal" value="${tasaHoy ? fmt.format(tasaHoy) : ''}"></label></div>
+      <p class="ayuda" id="bc-eq"></p>
       <div class="campo"><span>Entran aquí las ventas cobradas por…</span><div class="opciones">${(d.formas || []).map(f => `<label class="op"><input type="checkbox" class="bc-fo" value="${f.id}" ${x?.formas?.includes(f.id) ? 'checked' : ''}> ${esc(f.nombre)}</label>`).join('')}</div></div>
       <div class="campo"><span>Salen de aquí los pagos hechos en el sistema por…</span><div class="opciones">${(d.metodos || []).map(m => `<label class="op"><input type="checkbox" class="bc-me" value="${esc(m)}" ${x?.metodos?.includes(m) ? 'checked' : ''}> ${esc(m)}</label>`).join('')}</div></div>
       <label class="interruptor"><input type="checkbox" id="bc-b" ${x?.recibe_balance ? 'checked' : ''}><span>Los pagos que la contadora carga en el balance salen de esta cuenta</span></label>
       ${x ? `<label class="interruptor"><input type="checkbox" id="bc-a" checked><span>Activa</span></label>` : ''}</div>
       <div class="modal-pie"><button type="button" class="btn btn-sec" id="bc-x">Cancelar</button><span class="espacio"></span><button class="btn btn-primario">Guardar</button></div></form>`, 700);
+    const sIn = r.querySelector('#bc-s'), tIn = r.querySelector('#bc-tasa');
+    const esBs = () => r.querySelector('#bc-m').value === 'VES';
+    if (x) sIn.value = fmt.format(mon0 === 'VES' && tasaHoy ? r2(x.saldo_inicial_usd * tasaHoy) : x.saldo_inicial_usd);
+    const aj = () => { r.querySelector('#bc-sl').textContent = 'Saldo inicial (' + (esBs() ? 'Bs.' : '$') + ')'; r.querySelector('#bc-tw').style.display = esBs() ? '' : 'none';
+      const m = leerNum(sIn.value), t = leerNum(tIn.value); r.querySelector('#bc-eq').innerHTML = esBs() && m != null && t ? `Equivale a <b>${usd(m / t)}</b>` : ''; };
+    r.querySelector('#bc-m').onchange = aj; sIn.oninput = aj; tIn.oninput = aj; aj();
     r.querySelector('#bc-x').onclick = cerrarModal;
     r.querySelector('#f-bc').onsubmit = e => { e.preventDefault(); const err = m => { r.querySelector('#bc-error').textContent = m; r.querySelector('#bc-error').classList.remove('oculto'); };
+      const m = leerNum(sIn.value) || 0, t = leerNum(tIn.value);
+      if (esBs() && m && !t) return err('Escribe la tasa para pasar el saldo a dólares');
       const p = { id: x?.id || null, nombre: limpiar(r.querySelector('#bc-n').value), moneda: r.querySelector('#bc-m').value, tienda_id: r.querySelector('#bc-t').value || null,
-        saldo_inicial_usd: r2(leerNum(r.querySelector('#bc-s').value) || 0), fecha_inicial: r.querySelector('#bc-f').value,
+        saldo_inicial_usd: r2(esBs() ? (m ? m / t : 0) : m), fecha_inicial: r.querySelector('#bc-f').value,
         formas: [...r.querySelectorAll('.bc-fo:checked')].map(i => Number(i.value)), metodos: [...r.querySelectorAll('.bc-me:checked')].map(i => i.value),
         recibe_balance: r.querySelector('#bc-b').checked, activo: r.querySelector('#bc-a') ? r.querySelector('#bc-a').checked : true };
       if (p.nombre.length < 2) return err('Escribe el nombre');
