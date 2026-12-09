@@ -4135,7 +4135,7 @@ const CARGA = {
   compras: async () => { try { ENT = await rpc('pos_entidades_basico', {}); } catch (e) { }
     if (!(puede('inv_pedidos') || puede('compras_aprobar'))) return;   // solo solicitudes de pago: no necesita inventario (Mercadeo)
     // sin 'gastos'/'inventario' no se pueden leer las facturas de proveedores (Fabiana, 23/11): los proveedores salen de pos_inv_datos
-    await cargarInventarioReal(); await Promise.all([cargarPedidosReal(), (puede('gastos') || puede('inventario')) ? cargarProveedoresReal() : null]); await cargarPresupuestoCompras(); },
+    await cargarInventarioReal(); await Promise.all([cargarPedidosReal(), (puede('gastos') || puede('inventario')) ? cargarProveedoresReal() : null]); PRESC_FECHA = null; await cargarPresupuestoCompras(); },
   clientes: () => cargarClientesReal(),
   reportes: async () => { if (REP.tipo === 'general' && REP.rango !== 'otro') [REP.desde, REP.hasta] = rangoReporte(REP.rango);
     REP.desde = REP.desde || hoyVE().slice(0, 8) + '01'; REP.hasta = REP.hasta || hoyVE();
@@ -6164,14 +6164,19 @@ async function cargarPedidosReal() {
 const PDV = { vista: null, cant: {}, nec: {}, q: '', bajo: false, dias: null, nota: '' };
 const valorPedido = items => r2((items || []).reduce((a, x) => a + Number(x.cantidad) * (DX.insumos.find(i => i.id === Number(x.insumo_id))?.costo_usd || 0), 0));
 let PRESC = null;   // presupuesto de compras de la semana de la tienda
-async function cargarPresupuestoCompras(fecha = null) {
+// 09/12/2026 (dueño): si la proyección del pedido pasa de 100 %, el presupuesto sube igual (45 % × proyección; tope 150 %)
+const proyPresu = () => Math.min(150, Math.max(100, Number(PDV.pct) || 100));
+let PRESC_FECHA = null;
+async function cargarPresupuestoCompras(fecha) {
   const t = S.tienda.id;
-  if (!DEMO) { try { PRESC = await rpc('pos_compras_presupuesto', { p_tienda: t, p_fecha: fecha }); ['venta_anterior', 'presupuesto', 'usado', 'disponible'].forEach(k => PRESC[k] = num(PRESC[k])); } catch (e) { PRESC = null; } return; }
+  if (fecha === undefined) fecha = PRESC_FECHA; else PRESC_FECHA = fecha;
+  if (!DEMO) { try { PRESC = await rpc('pos_compras_presupuesto', { p_tienda: t, p_fecha: fecha, p_proy: proyPresu() }); ['venta_anterior', 'presupuesto', 'usado', 'disponible'].forEach(k => PRESC[k] = num(PRESC[k])); } catch (e) { PRESC = null; } return; }
   const hoy = hoyVE(); let lunes = hoy; while (nomDow(lunes) !== 1) lunes = sumarDias(lunes, -1);
   const desde = sumarDias(lunes, -7), hasta = sumarDias(lunes, -1);
   const venta = r2(DEMO_VENTAS.filter(v => v.tienda_id === t && v.estado !== 'anulada' && diaVE(v.fecha) >= desde && diaVE(v.fecha) <= hasta).reduce((a, v) => a + v.total_usd, 0));
   const usado = r2((DX.pedidos || []).filter(p => p.tienda_id === t && !['rechazado', 'cancelado'].includes(p.estado) && diaVE(p.creado_en) >= lunes).reduce((a, p) => a + (p.total_usd ?? valorPedido(p.items)), 0));
-  PRESC = { pct: 45, desde, hasta, semana: lunes, venta_anterior: venta, presupuesto: r2(venta * 0.45), usado, disponible: r2(venta * 0.45 - usado) };
+  const fac = proyPresu() / 100;
+  PRESC = { pct: r2(45 * fac), pct_base: 45, proyeccion: proyPresu(), desde, hasta, semana: lunes, venta_anterior: venta, presupuesto_base: r2(venta * 0.45), presupuesto: r2(venta * 0.45 * fac), usado, disponible: r2(venta * 0.45 * fac - usado) };
 }
 function repintarPedidos() { if (A.tab === 'compras') cargarPresupuestoCompras().then(pintarAdmCompras); else pintarAdmInventario(); }
 // ---- QUÉ VENDE CADA TIENDA (21/11/2026, dueño): productos y materia prima por tienda con casillas ----
@@ -6355,7 +6360,7 @@ function pintarHacerPedido(c, t, ic, optsIns) {
       btn.disabled = false; return; }
     const queda = r2(b.disponible - este), pasa = queda < -0.009, pct = b.presupuesto > 0 ? Math.min(100, ((b.usado + este) / b.presupuesto) * 100) : 100;
     box.innerHTML = `<h4>💰 Presupuesto de compras de la semana</h4>
-      <p class="ayuda">${b.pct} % de lo vendido del ${fechaCorta(b.desde)} al ${fechaCorta(b.hasta)} (${usd(b.venta_anterior)}).</p>
+      <p class="ayuda">${b.proyeccion > 100 ? `45 % × proyección ${b.proyeccion} % = <b>${fmt.format(b.pct)} %</b>` : `${b.pct} %`} de lo vendido del ${fechaCorta(b.desde)} al ${fechaCorta(b.hasta)} (${usd(b.venta_anterior)}).${b.proyeccion > 100 ? ` Sin la proyección serían ${usd(b.presupuesto_base)}.` : ''}${(Number(PDV.pct) || 100) > 150 ? ' <b>El presupuesto sube como máximo hasta 150 %.</b>' : ''}</p>
       <div class="kpis kpis-chico"><div><span>Presupuesto</span><b class="num">${usd(b.presupuesto)}</b></div><div><span>Ya pedido esta semana</span><b class="num">${usd(b.usado)}</b></div>
         <div><span>Este pedido</span><b class="num">${usd(este)}</b></div><div><span>${pasa ? 'Te pasas por' : 'Queda'}</span><b class="num ${pasa ? 'rojo' : ''}">${usd(Math.abs(queda))}</b></div></div>
       ${b.usado > 0 ? `<p class="ayuda">“Ya pedido esta semana” son los pedidos de esta tienda desde el lunes ${fechaCorta(b.semana)} (menos los rechazados y cancelados): ${(DX.pedidos || []).filter(p => p.tienda_id === t && tipoPedido(p) === 'mp' && !['rechazado', 'cancelado'].includes(p.estado) && p.creado_en && diaVE(p.creado_en) >= b.semana).map(p => `<b>N° ${p.id}</b> del ${fechaCorta(diaVE(p.creado_en))} (${(ESTADO_PEDIDO[p.estado] || [p.estado])[0]}) ${usd(p.total_usd ?? valorPedido(p.items))}`).join(' · ') || usd(b.usado)}. El presupuesto es de toda la semana, no de cada pedido.</p>` : ''}
@@ -6368,8 +6373,9 @@ function pintarHacerPedido(c, t, ic, optsIns) {
   c.querySelector('#pd-q').oninput = e => { PDV.q = e.target.value; redibujar(); };
   c.querySelector('#pd-bajo').onchange = e => { PDV.bajo = e.target.checked; pintarHacerPedido(c, t, ic, optsIns); };
   c.querySelectorAll('[data-ptipo]').forEach(b => b.onclick = () => { PDV.tipo = b.dataset.ptipo; pintarHacerPedido(c, t, ic, optsIns); });
-  c.querySelectorAll('[data-pct]').forEach(b => b.onclick = () => { PDV.pct = Number(b.dataset.pct); pintarHacerPedido(c, t, ic, optsIns); });
-  if (c.querySelector('#pd-pct')) c.querySelector('#pd-pct').onchange = e => { const v = leerNum(e.target.value); if (v > 0) { PDV.pct = Math.round(v); pintarHacerPedido(c, t, ic, optsIns); } };
+  const conPct = v => { PDV.pct = v; cargarPresupuestoCompras().then(() => pintarHacerPedido(c, t, ic, optsIns)); };
+  c.querySelectorAll('[data-pct]').forEach(b => b.onclick = () => conPct(Number(b.dataset.pct)));
+  if (c.querySelector('#pd-pct')) c.querySelector('#pd-pct').onchange = e => { const v = leerNum(e.target.value); if (v > 0) conPct(Math.round(v)); };
   c.querySelectorAll('.pd-usar').forEach(b => b.onclick = () => { const pc = c.querySelector(`.pd-c[data-i="${b.dataset.i}"]`); pc.value = fmtCant(Number(b.dataset.v)); pc.oninput(); });
   c.querySelectorAll('.pd-n').forEach(x => x.oninput = () => { const id = x.dataset.i, v = leerNum(x.value), pc = c.querySelector(`.pd-c[data-i="${id}"]`);
     if (v > 0) { PDV.nec[id] = v; const f = Number(pc.dataset.f) || 1, falta0 = Math.max(0, v - Number(x.dataset.hay)), packs = f > 1 ? Math.ceil(falta0 / f - 0.0001) : Math.round(falta0 * 1000) / 1000;
@@ -6394,7 +6400,7 @@ function pintarHacerPedido(c, t, ic, optsIns) {
     const nota = limpiar(PDV.nota), dias = PDV.dias;
     const listo = msg => { items.forEach(x => delete PDV.cant[x.insumo_id]); PDV.nec = {}; PDV.sugerido = {}; PDV.consumo = {}; PDV.nota = ''; PDV.dias = null; PDV.vista = 'lista'; toast(msg); };
     if (!DEMO) return guardando(c.querySelector('#pd-enviar'), async () => {
-      const id = await rpc('pos_pedido_crear', { p_clave: A.clave, p_tienda: t, p: { dias, nota: nota || null, items } });
+      const id = await rpc('pos_pedido_crear', { p_clave: A.clave, p_tienda: t, p: { dias, nota: nota || null, items, proyeccion_pct: proyPresu() } });
       listo(`Pedido N° ${id} enviado`); refrescarAdmin(); }, err);
     DX.pedidos = DX.pedidos || [];
     const u = DX.usuarios.find(x => x.id === DX.usuarioActual);
