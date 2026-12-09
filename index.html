@@ -4102,7 +4102,12 @@ const CARGA = {
   clientes: () => cargarClientesReal(),
   reportes: async () => { if (REP.tipo === 'general' && REP.rango !== 'otro') [REP.desde, REP.hasta] = rangoReporte(REP.rango);
     REP.desde = REP.desde || hoyVE().slice(0, 8) + '01'; REP.hasta = REP.hasta || hoyVE();
-    await cargarVentasReal(REP.desde, REP.hasta); try { await cargarInventarioReal(); } catch (e) { } },
+    await cargarVentasReal(REP.desde, REP.hasta); try { await cargarInventarioReal(); } catch (e) { }
+    // 08/12/2026: entradas, mermas y ajustes del período pedidos por fechas (antes solo los últimos 2.000 movimientos)
+    if (['entradas', 'mermas'].includes(REP.tipo)) try {
+      const ms = await rpc('pos_inv_movs_rango', { p_clave: A.clave, p_tienda: S.tienda.id, p_desde: REP.desde, p_hasta: REP.hasta, p_tipos: ['entrada', 'merma', 'ajuste'] });
+      const ids = new Set((DX.movs || []).map(m => m.id)); DX.movs = [...(DX.movs || []), ...(ms || []).filter(m => !ids.has(m.id))];
+    } catch (e) { toast(e.message, true); } },
   usuarios: async () => { await cargarUsuariosReal(); const r = await rpc('pos_roles_permisos', {}); ROL_PERM = Object.fromEntries(Object.entries(r || {}).map(([k, v]) => [k, v.actual])); },
   dispositivos: async () => { const { data, error } = await sb.rpc('pos_dispositivos_lista'); if (error) throw new Error(error.message); DX.dispositivos = data; },
 };
@@ -7759,7 +7764,7 @@ function pintarReporteGeneral(cont, tipos) {
       <span class="espacio"></span><button class="btn btn-sec" id="rg-copiar">Copiar para Excel</button><button class="btn btn-primario" id="rg-imprimir">Imprimir o guardar PDF</button></div>
     ${(() => { const o = cajasAbiertasOcultas(S.tienda.id); return o.length ? `<div class="mensaje-error" style="background:#fff7e6;color:#8a5a00;border-color:#f3d19c">🔒 Las ventas de la caja abierta #${o.map(t => esc(t.numero)).join(', #')} no salen en este reporte hasta que se cierre la caja. Antes solo las ven el dueño o el gerente.</div>` : ''; })()}
     ${htmlReporteGeneral(d)}`;
-  $('rp-tipo').onchange = e => { REP.tipo = e.target.value; pintarAdmReportes(); };
+  $('rp-tipo').onchange = e => { REP.tipo = e.target.value; ['entradas', 'mermas'].includes(REP.tipo) && !DEMO ? pintarAdmin() : pintarAdmReportes(); };
   $('rg-rango').onchange = e => { REP.rango = e.target.value; if (REP.rango !== 'otro') [REP.desde, REP.hasta] = rangoReporte(REP.rango); pintarAdmin(); };
   if ($('rp-desde')) { $('rp-desde').onchange = e => { REP.desde = e.target.value || REP.desde; pintarAdmin(); }; $('rp-hasta').onchange = e => { REP.hasta = e.target.value || REP.hasta; pintarAdmin(); }; }
   $('rg-copiar').onclick = () => copiarTexto(tsv(['Fecha', 'Hora', 'N°', 'Cliente', 'Producto', 'Cantidad', 'Total bruto', 'Descuento', 'IVA', 'Total neto', 'Costo', 'Utilidad', '% utilidad'],
@@ -7800,7 +7805,7 @@ async function pintarReporteDinero(cont, tipos) {
     <table class="tabla-simple num"><thead><tr><th>Fecha</th><th class="der">Dólares</th><th class="der">Bolívares</th><th>Recibió</th><th>Registró</th><th>Nota</th><th></th></tr></thead><tbody>
       ${d.entregas.map(e => `<tr class="${e.anulada ? 'anulada' : ''}"><td>${esc(fechaHora(e.fecha))}</td><td class="der">${usd(num(e.usd))}</td><td class="der">${ves(num(e.ves))}</td><td>${esc(e.recibio)}</td><td>${esc(e.por || '')}</td><td>${esc(e.nota || '')}</td>
         <td>${e.anulada ? '<span class="badge mal">Anulada</span>' : ['dueno', 'gerente'].includes(S.perfil.rol) && !DEMO ? `<button class="link rojo" data-anent="${e.id}">Anular</button>` : ''}</td></tr>`).join('') || '<tr><td colspan="7" class="vacio">Todavía no hay entregas registradas.</td></tr>'}</tbody></table>`;
-  $('rp-tipo').onchange = e => { REP.tipo = e.target.value; pintarAdmReportes(); };
+  $('rp-tipo').onchange = e => { REP.tipo = e.target.value; ['entradas', 'mermas'].includes(REP.tipo) && !DEMO ? pintarAdmin() : pintarAdmReportes(); };
   if ($('rd-ent')) $('rd-ent').onclick = () => abrirEntregaDinero(() => pintarAdmReportes());
   cont.querySelectorAll('[data-anent]').forEach(b => b.onclick = async () => { if (!confirm('¿Anular esta entrega?')) return;
     try { await rpc('pos_entrega_anular', { p_id: Number(b.dataset.anent) }); pintarAdmReportes(); } catch (e) { toast(e.message, true); } });
@@ -7874,7 +7879,7 @@ function pintarAdmReportes() {
     <table class="tabla-simple num"><thead><tr>${cab.map((c, i) => `<th class="${i > 0 && typeof filas.at(0)?.at(i) === 'number' ? 'der' : ''}">${esc(c)}</th>`).join('')}</tr></thead><tbody>
       ${filas.map(f => `<tr>${f.map((x, i) => `<td class="${typeof x === 'number' ? 'der' : ''}">${celda(x, i)}</td>`).join('')}</tr>`).join('') || `<tr><td colspan="${cab.length}" class="vacio">Nada en este período.</td></tr>`}
       ${tot && filas.length ? `<tr class="total">${tot.map((x, i) => `<td class="${typeof x === 'number' ? 'der' : ''}">${celda(x, i)}</td>`).join('')}</tr>` : ''}</tbody></table>`;
-  $('rp-tipo').onchange = e => { REP.tipo = e.target.value; pintarAdmReportes(); };
+  $('rp-tipo').onchange = e => { REP.tipo = e.target.value; ['entradas', 'mermas'].includes(REP.tipo) && !DEMO ? pintarAdmin() : pintarAdmReportes(); };
   if (REP.tipo === 'productos') cont.querySelectorAll('tbody tr:not(.total)').forEach((tr, k) => { const det = REP.detProd?.[k]; if (!det) return;
     tr.style.cursor = 'pointer'; tr.title = 'Toca para ver cada venta'; tr.firstElementChild.innerHTML = '▸ ' + tr.firstElementChild.innerHTML;
     tr.onclick = () => { const sig = tr.nextElementSibling;
