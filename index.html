@@ -4024,10 +4024,25 @@ async function revisarSesionPerdida() {
 }
 
 /* ---------- VERSIÓN REAL: leer y guardar en la base de datos ---------- */
+// 08/12/2026: las consultas (solo LEER) se reintentan solas si el servidor tarda o se cae la señal; las que GUARDAN nunca se repiten solas.
+const RPC_LECTURA = /(_datos|_lista|_proveedores|_clientes|_productos|_rango|_resumen|_bloqueos|_agotarse|_semana|_por_dia|_permisos|_cierres|_gastos|_ranking|tasa_actual|tasa_fecha|_usuarios|_dinero_tienda|_plan_pagos|_entidades_basico|_partidas_balance|_para_caja|_salidas_turno|_hornear_lista|buscar_cliente|_identificar|_revisar|_presupuesto)$/;
+const errTemporal = m => /statement timeout|Failed to fetch|NetworkError|Load failed|network|fetch failed|timed? ?out|502|503|504|upstream/i.test(m || '');
+function mensajeAmigable(m, lectura) {
+  if (/statement timeout/i.test(m)) return 'El servidor tardó demasiado en responder. Espera unos segundos y vuelve a intentar.';
+  if (errTemporal(m)) return lectura ? 'No hay conexión o la señal está débil. Revisa el internet y vuelve a intentar.'
+    : 'No hay conexión o la señal está débil. ANTES de repetir, revisa si se guardó (recarga la pantalla).';
+  return m;
+}
 async function rpc(nombre, args = {}) {
-  const { data, error } = await sb.rpc(nombre, args);
-  if (error) throw new Error(error.message || 'Error de conexión');
-  return data;
+  const lectura = RPC_LECTURA.test(nombre);
+  for (let intento = 0; ; intento++) {
+    let data, error;
+    try { ({ data, error } = await sb.rpc(nombre, args)); } catch (e) { error = { message: String(e?.message || e) }; }
+    if (!error) return data;
+    const m = error.message || 'Error de conexión';
+    if (lectura && errTemporal(m) && intento < 2) { await new Promise(r => setTimeout(r, 1500 * (intento + 1))); continue; }
+    throw new Error(mensajeAmigable(m, lectura));
+  }
 }
 const REAL = { ventasRango: null, clientes: [], bajos: [] };
 const num = x => x == null ? x : Number(x);
@@ -4041,10 +4056,12 @@ function ventaReal(v) {
     vueltos: (v.vueltos || []).map(x => ({ ...x, monto: num(x.monto), monto_usd: num(x.monto_usd) })) };
 }
 // Ventas, cierres, salidas, anulaciones y gastos de TODAS las tiendas del dueño en un rango
-async function cargarVentasReal(desde, hasta, forzar = false) {
-  const clave = desde + '|' + hasta;
-  if (!forzar && REAL.ventasRango === clave) return;
-  const res = await Promise.all(S.tiendas.map(t => rpc('pos_admin_datos', { p_clave: A.clave, p_tienda: t.id, p_desde: desde, p_hasta: hasta }).then(d => ({ t, d }))));
+async function cargarVentasReal(desde, hasta, forzar = false, soloTienda = null) {
+  // 08/12/2026: Gastos y pagos y Reportes solo piden la tienda escogida (antes pedían TODAS a la vez y el servidor se saturaba)
+  const lista = soloTienda ? [S.tiendas.find(t => t.id === soloTienda) || S.tienda] : S.tiendas;
+  const clave = desde + '|' + hasta + '|' + lista.map(t => t.id).join(',');
+  if (!forzar && (REAL.ventasRango === clave || (soloTienda && REAL.ventasRango === desde + '|' + hasta + '|' + S.tiendas.map(t => t.id).join(',')))) return;
+  const res = await Promise.all(lista.map(t => rpc('pos_admin_datos', { p_clave: A.clave, p_tienda: t.id, p_desde: desde, p_hasta: hasta }).then(d => ({ t, d }))));
   DEMO_VENTAS.length = 0; DEMO_TURNOS.length = 0; DX.salidas = []; DX.anulaciones = [];
   for (const { t, d } of res) {
     d.ventas.forEach(v => DEMO_VENTAS.push(ventaReal(v)));
@@ -4090,9 +4107,9 @@ const CARGA = {
   panel: () => { PANEL.ckey = null; return cargarVentasReal(sumarDias(hoyVE(), -62), hoyVE()); },
   inventario: async () => { await cargarInventarioReal(); await Promise.all([cargarPedidosReal(), cargarProveedoresReal()]); },
   gastos: () => { const m = (GAS.mes || mesVE()) + '-01', fin = sumarDias(sumarDias(m, 32).slice(0, 7) + '-01', -1);
-    return cargarVentasReal(sumarDias(m, -1).slice(0, 8) + '01', fin < hoyVE() ? fin : hoyVE()); },
+    return cargarVentasReal(sumarDias(m, -1).slice(0, 8) + '01', fin < hoyVE() ? fin : hoyVE(), false, S.tienda.id); },
   proveedores: async () => { const m = (GAS.mes || mesVE()) + '-01', fin = sumarDias(sumarDias(m, 32).slice(0, 7) + '-01', -1);
-    await Promise.all([cargarProveedoresReal(), cargarCxpReal(), cargarPresupuestoReal(), cargarVentasReal(m, fin < hoyVE() ? fin : hoyVE())]);
+    await Promise.all([cargarProveedoresReal(), cargarCxpReal(), cargarPresupuestoReal(), cargarVentasReal(m, fin < hoyVE() ? fin : hoyVE(), false, S.tienda.id)]);
     if (PROV.vista === 'plan') await cargarPlanReal(); },
   portienda: async () => { PT.d = await rpc('pos_portienda_datos', {}); },
   compras: async () => { try { ENT = await rpc('pos_entidades_basico', {}); } catch (e) { }
@@ -4102,7 +4119,7 @@ const CARGA = {
   clientes: () => cargarClientesReal(),
   reportes: async () => { if (REP.tipo === 'general' && REP.rango !== 'otro') [REP.desde, REP.hasta] = rangoReporte(REP.rango);
     REP.desde = REP.desde || hoyVE().slice(0, 8) + '01'; REP.hasta = REP.hasta || hoyVE();
-    await cargarVentasReal(REP.desde, REP.hasta); try { await cargarInventarioReal(); } catch (e) { }
+    await cargarVentasReal(REP.desde, REP.hasta, false, S.tienda.id); try { await cargarInventarioReal(); } catch (e) { }
     // 08/12/2026: entradas, mermas y ajustes del período pedidos por fechas (antes solo los últimos 2.000 movimientos)
     if (['entradas', 'mermas'].includes(REP.tipo)) try {
       const ms = await rpc('pos_inv_movs_rango', { p_clave: A.clave, p_tienda: S.tienda.id, p_desde: REP.desde, p_hasta: REP.hasta, p_tipos: ['entrada', 'merma', 'ajuste'] });
@@ -4845,8 +4862,8 @@ function rangoPanel() {
 function pintarAdmPanel() {
   const cont = $('adm-contenido');
   const [desde, hasta] = rangoPanel(), tid = PANEL.tienda || null;
-  if (!DEMO) { const [ld, lh] = (REAL.ventasRango || '|').split('|');   // si piden fechas que no están cargadas, se traen
-    if (!ld || desde < ld || hasta > lh) { cont.innerHTML = '<p class="vacio">Cargando las ventas de esas fechas…</p>';
+  if (!DEMO) { const [ld, lh, lt] = (REAL.ventasRango || '||').split('|');   // si piden fechas que no están cargadas, se traen
+    if (!ld || desde < ld || hasta > lh || lt !== S.tiendas.map(t => t.id).join(',')) { cont.innerHTML = '<p class="vacio">Cargando las ventas de esas fechas…</p>';
       cargarVentasReal(desde < ld || !ld ? desde : ld, hasta > lh || !lh ? hasta : lh).then(() => { if (A.tab === 'panel') pintarAdmPanel(); }).catch(e => toast(e.message, true)); return; } }
   const vs = ventasEn(desde, hasta, tid);
   const total = r2(vs.reduce((a, v) => a + v.total_usd, 0)), base = r2(vs.reduce((a, v) => a + v.base_usd, 0));
