@@ -401,6 +401,8 @@
   .prov-vistas{margin-bottom:14px}
   .plan-dia.urgente{border-color:#F2B8B5;background:#FFF8F7}
   .plan-dia h4{margin:0 0 6px}
+  .plan-disp{margin:0 0 8px;padding:6px 10px;border-radius:8px;font-size:.92em;background:#EEF7EF;color:#1E4620}
+  .plan-disp.mal{background:#FDECEA;color:#8C1D18}
   tr.apagado{opacity:.55} a.btn{text-decoration:none}
   .tabla-simple tr.sep td{background:#F7EFE6;padding-top:8px} .texto-error{color:var(--error)}
   .permisos-u{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:6px 22px;background:#FBF6F0;border-radius:12px;padding:12px 14px} .permisos-u h4{margin:6px 0} .permisos-u .interruptor{display:flex;margin:4px 0} .permisos-u .cambiado span{font-weight:600}
@@ -4128,7 +4130,7 @@ const CARGA = {
     return cargarVentasReal(sumarDias(m, -1).slice(0, 8) + '01', fin < hoyVE() ? fin : hoyVE(), false, S.tienda.id); },
   proveedores: async () => { const m = (GAS.mes || mesVE()) + '-01', fin = sumarDias(sumarDias(m, 32).slice(0, 7) + '-01', -1);
     await Promise.all([cargarProveedoresReal(), cargarCxpReal(), cargarPresupuestoReal(), cargarVentasReal(m, fin < hoyVE() ? fin : hoyVE(), false, S.tienda.id)]);
-    if (PROV.vista === 'plan') await cargarPlanReal(); },
+    if (PROV.vista === 'plan') await Promise.all([cargarPlanReal(), cargarBancoPlan()]); },
   portienda: async () => { PT.d = await rpc('pos_portienda_datos', {}); },
   compras: async () => { try { ENT = await rpc('pos_entidades_basico', {}); } catch (e) { }
     if (!(puede('inv_pedidos') || puede('compras_aprobar'))) return;   // solo solicitudes de pago: no necesita inventario (Mercadeo)
@@ -7096,8 +7098,11 @@ function datosPlan() {
 function textoPlan(d) {
   const tot = r2(d.filas.reduce((a, x) => a + x.saldo, 0));
   const grupos = [['VENCIDO (pagar ya)', d.filas.filter(x => x.vence < d.hoy)], ...[...new Set(d.filas.filter(x => x.vence >= d.hoy).map(x => x.vence))].map(v => [fechaLarga(v), d.filas.filter(x => x.vence === v)])];
-  return `*Plan de pagos ${NEGOCIO_NOMBRE}*\nDel ${fechaLarga(d.desde)} al ${fechaLarga(d.hasta)}\n\n` + grupos.filter(g => g[1].length).map(([t, xs]) =>
-    `*${t}*\n` + xs.map(x => `• ${x.tienda} · ${x.concepto}${x.beneficiario ? ' · ' + x.beneficiario : ''}: ${usd(x.saldo)}` + (bancosPlan(x).length ? '\n' + textoBancosLinea(bancosPlan(x)) : '')).join('\n')).join('\n\n') + `\n\n*TOTAL: ${usd(tot)}*`;
+  const DP = dispPlan(); let ac = 0;
+  return `*Plan de pagos ${NEGOCIO_NOMBRE}*\nDel ${fechaLarga(d.desde)} al ${fechaLarga(d.hasta)}\n` + (DP ? `🏦 Disponible hoy: ${usd(DP.total)}\n` : '') + '\n' + grupos.filter(g => g[1].length).map(([t, xs]) => {
+    ac = r2(ac + xs.reduce((a, x) => a + x.saldo, 0)); const q = DP ? r2(DP.total - ac) : null;
+    return `*${t}*\n` + xs.map(x => `• ${x.tienda} · ${x.concepto}${x.beneficiario ? ' · ' + x.beneficiario : ''}: ${usd(x.saldo)}` + (bancosPlan(x).length ? '\n' + textoBancosLinea(bancosPlan(x)) : '')).join('\n')
+      + (q == null ? '' : `\n🏦 Queda: ${usd(q)} ${q < -0.009 ? '❌ NO ALCANZA' : '✅'}`); }).join('\n\n') + `\n\n*TOTAL: ${usd(tot)}*` + (DP ? `\n*${DP.total - tot >= -0.009 ? '✅ Alcanza, sobran ' + usd(DP.total - tot) : '❌ Faltan ' + usd(tot - DP.total)}*` : '');
 }
 function htmlPlanImprimir(d) {
   const tot = r2(d.filas.reduce((a, x) => a + x.saldo, 0)), tiendas = [...new Set(d.filas.map(x => x.tienda))];
@@ -7119,6 +7124,13 @@ function pintarPlanPagos(cont) {
   const venc = d.filas.filter(x => x.vence < d.hoy), alta = d.filas.filter(x => prioridadPago(x, d.hoy)[2] === 1);
   const porDia = [...new Set(d.filas.map(x => x.vence < d.hoy ? 'vencido' : x.vence))];
   const tiendasLista = dueno ? conFabrica(DEMO ? DEMO_DATA.tiendas : (S.tiendas || [])) : [];
+  const DP = dispPlan(); let acum = 0, faltaDesde = null; const quedaDe = {};
+  if (DP) porDia.forEach(k => { acum = r2(acum + tot(d.filas.filter(x => k === 'vencido' ? x.vence < d.hoy : x.vence === k))); quedaDe[k] = r2(DP.total - acum); if (quedaDe[k] < -0.009 && !faltaDesde) faltaDesde = k; });
+  const lineaDisp = k => { if (!DP) return ''; const q = quedaDe[k], antes = r2(q + tot(d.filas.filter(x => k === 'vencido' ? x.vence < d.hoy : x.vence === k)));
+    return `<div class="plan-disp ${q < -0.009 ? 'mal' : 'ok'}">🏦 Hay ${usd(antes)} → después de pagar esto queda <b>${usd(q)}</b> ${q < -0.009 ? `<span class="badge mal">❌ No alcanza: faltan ${usd(-q)}</span>` : '<span class="badge ok">✅ Alcanza</span>'}</div>`; };
+  const kpiDisp = !DP ? (DEMO ? '' : `<div class="kpi"><span>Disponible en banco</span><b class="num">—</b><i>${S.perfil?.rol === 'dueno' || puede('banco') ? 'carga tus cuentas en 🏦 Banco y disponible' : 'sin permiso de banco'}</i></div>`)
+    : `<div class="kpi"><span>Disponible en banco</span><b class="num">${usd(DP.total)}</b><i>${DP.cuentas.length} cuenta${DP.cuentas.length === 1 ? '' : 's'}${DP.cuentas.length ? '' : ' · créalas en 🏦 Banco'}</i></div>
+      <div class="kpi"><span>¿Alcanza?</span><b class="num ${faltaDesde ? 'rojo' : ''}">${faltaDesde ? '❌ No' : '✅ Sí'}</b><i>${faltaDesde ? `falta desde ${faltaDesde === 'vencido' ? 'lo vencido' : 'el ' + fechaCorta(faltaDesde)} · faltan ${usd(-Math.min(...Object.values(quedaDe)))} en total` : `sobran ${usd(DP.total - tot(d.filas))}`}</i></div>`;
   cont.innerHTML = `<div class="adm-barra"><label class="campo" style="margin:0"><span>Período</span><select id="pl-rango" class="sel corto">
       ${[['semana', 'Esta semana (hasta el domingo)'], ['semana_prox', 'La semana que viene'], ['7', 'Próximos 7 días'], ['15', 'Próximos 15 días'], ['mes', 'Lo que queda del mes'], ['otro', 'Hasta una fecha']]
         .map(([k, n]) => `<option value="${k}" ${PROV.rango === k ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
@@ -7128,10 +7140,11 @@ function pintarPlanPagos(cont) {
     <div class="kpis"><div class="kpi"><span>Total a pagar</span><b class="num">${usd(tot(d.filas))}</b><i>del ${fechaCorta(d.desde)} al ${fechaCorta(d.hasta)}</i></div>
       <div class="kpi"><span>Urgente (vencido)</span><b class="num ${venc.length ? 'rojo' : ''}">${usd(tot(venc))}</b><i>${venc.length} pagos</i></div>
       <div class="kpi"><span>Prioridad alta</span><b class="num">${usd(tot(alta))}</b><i>vence en 3 días o menos</i></div>
-      <div class="kpi"><span>Proveedores / Gastos</span><b class="num">${usd(tot(d.filas.filter(x => x.tipo === 'factura')))}</b><i>${usd(tot(d.filas.filter(x => x.tipo === 'gasto')))} en gastos</i></div></div>
+      <div class="kpi"><span>Proveedores / Gastos</span><b class="num">${usd(tot(d.filas.filter(x => x.tipo === 'factura')))}</b><i>${usd(tot(d.filas.filter(x => x.tipo === 'gasto')))} en gastos</i></div>${kpiDisp}</div>
+    ${DP ? '<p class="ayuda">🏦 Lo disponible es el saldo de hoy de tus cuentas (Banco y disponible); no cuenta lo que se venda en los próximos días.</p>' : ''}
     <p class="ayuda">Incluye las facturas de proveedores con saldo y los gastos por pagar${dueno && !PROV.planTienda ? ' de todas las tiendas' : ''}. Lo vencido sale primero. Mándaselo a la contadora por WhatsApp o en PDF.</p>
     ${porDia.map(k => { const xs = d.filas.filter(x => k === 'vencido' ? x.vence < d.hoy : x.vence === k);
-      return `<section class="graf plan-dia ${k === 'vencido' ? 'urgente' : ''}"><h4>${k === 'vencido' ? '⚠️ Vencido: pagar ya' : 'Vence el ' + fechaLarga(k) + (k === d.hoy ? ' (hoy)' : '')} <span class="ayuda">· ${usd(tot(xs))}</span></h4>
+      return `<section class="graf plan-dia ${k === 'vencido' ? 'urgente' : ''}"><h4>${k === 'vencido' ? '⚠️ Vencido: pagar ya' : 'Vence el ' + fechaLarga(k) + (k === d.hoy ? ' (hoy)' : '')} <span class="ayuda">· ${usd(tot(xs))}</span></h4>${lineaDisp(k)}
       <table class="tabla-simple num"><thead><tr><th>Prioridad</th>${k === 'vencido' ? '<th>Venció</th>' : ''}<th>Tienda</th><th>Qué se paga</th><th>A quién</th><th>Tipo</th><th class="der">Por pagar</th><th></th></tr></thead><tbody>
       ${xs.map(x => { const [pr, cl] = prioridadPago(x, d.hoy); return `<tr><td><span class="badge ${cl}">${pr}</span></td>${k === 'vencido' ? `<td>${fechaCorta(x.vence)}</td>` : ''}<td>${esc(x.tienda)}</td><td>${esc(x.concepto)}</td>
         <td>${esc(x.beneficiario || '')}${bancosPlan(x).length ? ` <button class="link" data-plb="${d.filas.indexOf(x)}" title="Datos para pagarle">🏦</button>` : ''}</td><td>${esc(x.clase)}</td><td class="der">${usd(x.saldo)}</td><td class="acciones">${puede('gastos') ? `<button class="link" data-plp="${d.filas.indexOf(x)}">💵 Pagar</button>` : ''}${x.tipo === 'presupuesto' && !x.cuota && puede('gastos') && x.monto - x.saldo > 0.009 ? `<button class="link" data-plcc="${d.filas.indexOf(x)}" title="La diferencia no se paga: el mes queda en lo pagado">✔ Cerrar con lo pagado (${usd(r2(x.monto - x.saldo))})</button>` : ''}${x.tipo === 'presupuesto' && puede('gastos') ? `<button class="link" data-plc="${d.filas.indexOf(x)}" title="Queda en $0 solo ese mes">No se paga</button>` : ''}</td></tr>`; }).join('')}</tbody></table></section>`; }).join('')
@@ -7153,6 +7166,18 @@ function pintarPlanPagos(cont) {
   $('pl-imp').onclick = () => { const w = window.open('', '_blank'); if (!w) return toast('Permite las ventanas emergentes para imprimir', true); w.document.write(htmlPlanImprimir(d)); w.document.close(); };
 }
 
+// 08/12/2026 (dueño): el plan de pagos muestra lo disponible en el banco y si alcanza día por día
+async function cargarBancoPlan() {
+  REAL.banco = null;
+  if (!(S.perfil?.rol === 'dueno' || puede('banco'))) return;
+  try { const d = await rpc('pos_banco_datos'); REAL.banco = (d.cuentas || []).map(x => ({ id: x.id, nombre: x.nombre, tienda_id: x.tienda_id, saldo: num(x.saldo) })); } catch (e) { REAL.banco = null; }
+}
+function dispPlan() {
+  if (DEMO || !REAL.banco) return null;
+  const dueno = S.perfil?.rol === 'dueno', t = dueno ? PROV.planTienda : S.tienda?.id;
+  const cs = t ? REAL.banco.filter(x => x.tienda_id === t) : REAL.banco;
+  return { cuentas: cs, total: r2(cs.reduce((a, x) => a + x.saldo, 0)) };
+}
 const PROV = { filtro: 'porpagar', vista: 'presupuesto', filtroG: 'abiertas', rango: 'semana', hasta: null, planTienda: null };
 /* ---------- GASTOS Y PAGOS (etapa 13): una sola pestaña con el resumen del mes, el presupuesto que viene del
    balance, el plan de pagos, las facturas de proveedores y lo demás por pagar (solicitudes aprobadas, bonos) ---------- */
