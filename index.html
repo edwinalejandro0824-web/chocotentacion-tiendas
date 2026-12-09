@@ -5852,7 +5852,7 @@ async function corregirFactura(f) {
         <label class="campo"><span>Fecha de la factura</span><input id="cf-e" type="date" class="txt" value="${f.emitida}"></label></div>
       <div class="dos-campos"><label class="campo"><span>Vence</span><input id="cf-v" type="date" class="txt" value="${f.vence}"></label>
         <label class="campo"><span>Nota</span><input id="cf-nota" class="txt" value="${esc(f.nota || '')}"></label></div>
-      <p class="ayuda">Si lo que está mal son las cantidades o los costos, anula la factura y cárgala otra vez bien.</p></div>
+      <p class="ayuda">Si lo que está mal son las cantidades, los montos o el IVA, usa "🧾 Corregir lo recibido".</p></div>
     <div class="modal-pie"><button type="button" class="btn btn-sec" id="cf-x">Cancelar</button><span class="espacio"></span><button class="btn btn-primario">Guardar corrección</button></div></form>`, 620);
   r.querySelector('#cf-x').onclick = cerrarModal;
   r.querySelector('#f-cf').onsubmit = e => { e.preventDefault();
@@ -5866,6 +5866,64 @@ async function corregirFactura(f) {
       } else await rpc('pos_factura_editar', { p_id: f.id, p: q });
       cerrarModal(); toast('Factura corregida'); DEMO ? pintarAdmin() : refrescarAdmin();
     }, m => { r.querySelector('#cf-error').textContent = m; r.querySelector('#cf-error').classList.remove('oculto'); }); };
+}
+// 08/12/2026 (dueño): corregir lo que se RECIBIÓ en una factura ya cargada (cantidades, montos, exento/gravable,
+// quitar o agregar renglones). Solo el dueño. El servidor ajusta el inventario por la diferencia y el costo promedio.
+async function corregirLineasFactura(f) {
+  if (!DEMO && !(DX.insumos || []).length) { try { await cargarInventarioReal(); } catch (e) { toast(e.message, true); return; } }
+  const ins = (DX.insumos || []).filter(i => i.activo !== false || (f.detalle || []).some(l => l.insumo_id === i.id)).sort((a, b) => a.nombre.localeCompare(b.nombre));
+  const opts = sel => `<option value="">Escoge el insumo…</option>` + ins.map(i => `<option value="${i.id}" ${i.id === sel ? 'selected' : ''}>${esc(i.nombre)} (${esc(i.unidad || '')})</option>`).join('');
+  const fila = l => `<tr class="cl-fila"><td><select class="sel cl-ins" style="min-width:250px;width:100%">${opts(l?.insumo_id)}</select></td>
+      <td><input class="txt cl-q" style="width:110px" inputmode="decimal" value="${l ? String(l.cantidad).replace('.', ',') : ''}"></td>
+      <td><input class="txt cl-t" style="width:110px" inputmode="decimal" value="${l ? String(l.costo_total).replace('.', ',') : ''}"></td>
+      <td class="der cl-u ayuda"></td>
+      <td style="text-align:center"><input type="checkbox" class="cl-ex" ${l?.exento ? 'checked' : ''}></td>
+      <td><button type="button" class="link rojo cl-quitar" title="Quitar este renglón">✕</button></td></tr>`;
+  const r = abrirModal(`<form id="f-cl"><div class="modal-cab"><h3 class="titulo">🧾 Corregir lo recibido · Factura ${esc(f.numero)}</h3>
+      <p>Cambia cantidades, montos (sin IVA) o si es exento. El inventario y el costo se ajustan solos por la diferencia. Solo el dueño puede hacerlo.</p></div>
+    <div class="modal-cuerpo"><div id="cl-error" class="mensaje-error oculto"></div>
+      <table class="tabla-simple num"><thead><tr><th>Insumo</th><th>Cantidad</th><th>Monto sin IVA $</th><th class="der">Costo por unidad</th><th>Exento</th><th></th></tr></thead>
+        <tbody id="cl-filas">${(f.detalle || []).map(fila).join('') || fila(null)}</tbody></table>
+      <button type="button" class="btn btn-sec" id="cl-mas">➕ Agregar renglón</button>
+      <div id="cl-tot" style="margin-top:10px;display:flex;flex-wrap:wrap;gap:6px 18px;align-items:baseline"></div>
+      <label class="campo"><span>¿Qué se corrigió? *</span><input id="cl-motivo" class="txt" placeholder="Ej.: el vaso de café vino a $12, no a $0"></label></div>
+    <div class="modal-pie"><button type="button" class="btn btn-sec" id="cl-x">Cancelar</button><span class="espacio"></span><button class="btn btn-primario">Guardar corrección</button></div></form>`, 860);
+  const leer = () => [...r.querySelectorAll('.cl-fila')].map(tr => ({ tr, insumo_id: Number(tr.querySelector('.cl-ins').value) || null,
+    cantidad: leerNum(tr.querySelector('.cl-q').value), costo_total: leerNum(tr.querySelector('.cl-t').value), exento: tr.querySelector('.cl-ex').checked }));
+  const pintarTot = () => { let base = 0, grav = 0, exe = 0;
+    leer().forEach(x => { const u = x.cantidad > 0 && x.costo_total >= 0 ? x.costo_total / x.cantidad : null;
+      x.tr.querySelector('.cl-u').textContent = u == null ? '' : '$' + new Intl.NumberFormat('es-VE', { maximumFractionDigits: 4 }).format(u);
+      if (x.costo_total > 0) { base += x.costo_total; x.exento ? exe += x.costo_total : grav += x.costo_total; } });
+    const iva = r2(grav * 0.16), antes = Number(f.monto_usd), nuevo = r2(base + iva), pag = r2((f.abonos || []).reduce((a, b) => a + Number(b.monto_usd), 0));
+    r.querySelector('#cl-tot').innerHTML = `<span>Base ${usd(r2(base))} · IVA 16 % ${usd(iva)} · Exento ${usd(r2(exe))}</span><b class="num" style="font-size:1.15em">Total ${usd(nuevo)}</b>
+      <span class="ayuda" style="width:100%">Antes: ${usd(antes)}${pag > 0 ? ` · Ya pagado: ${usd(pag)} · ${nuevo - pag > 0.009 ? 'quedará debiendo ' + usd(r2(nuevo - pag)) : nuevo - pag < -0.009 ? '<b class="rojo">se pagó ' + usd(r2(pag - nuevo)) + ' de más</b>' : 'queda pagada'}` : ''}</span>`; };
+  const enganchar = () => { r.querySelectorAll('.cl-fila input, .cl-fila select').forEach(i => { i.oninput = pintarTot; i.onchange = pintarTot; });
+    r.querySelectorAll('.cl-quitar').forEach(b => b.onclick = () => { b.closest('tr').remove(); pintarTot(); }); };
+  r.querySelector('#cl-mas').onclick = () => { r.querySelector('#cl-filas').insertAdjacentHTML('beforeend', fila(null)); enganchar(); pintarTot(); };
+  enganchar(); pintarTot();
+  r.querySelector('#cl-x').onclick = cerrarModal;
+  r.querySelector('#f-cl').onsubmit = e => { e.preventDefault();
+    const err = m => { r.querySelector('#cl-error').textContent = m; r.querySelector('#cl-error').classList.remove('oculto'); };
+    guardando(r.querySelector('.btn-primario'), async () => {
+      const ls = leer().filter(x => x.insumo_id || x.cantidad || x.costo_total);
+      if (!ls.length) throw new Error('La factura debe tener al menos un renglón');
+      ls.forEach(x => { const n = ins.find(i => i.id === x.insumo_id)?.nombre || 'un renglón';
+        if (!x.insumo_id) throw new Error('Escoge el insumo en todos los renglones');
+        if (!(x.cantidad > 0)) throw new Error('Revisa la cantidad de ' + n);
+        if (!(x.costo_total >= 0)) throw new Error('Revisa el monto de ' + n); });
+      const motivo = limpiar(r.querySelector('#cl-motivo').value);
+      if (!motivo) throw new Error('Escribe qué se corrigió');
+      const lineas = ls.map(x => ({ insumo_id: x.insumo_id, cantidad: x.cantidad, costo_total: r2(x.costo_total), exento: x.exento }));
+      if (DEMO) {
+        const viejo = new Map(); (f.detalle || []).forEach(l => viejo.set(l.insumo_id, (viejo.get(l.insumo_id) || 0) + Number(l.cantidad)));
+        const nuevo = new Map(); lineas.forEach(l => nuevo.set(l.insumo_id, l.cantidad));
+        new Set([...viejo.keys(), ...nuevo.keys()]).forEach(id => { const d = (nuevo.get(id) || 0) - (viejo.get(id) || 0); if (Math.abs(d) > 1e-9) moverStock(f.tienda_id, id, d, d > 0 ? 'entrada' : 'ajuste', 'Corrección factura ' + f.numero); });
+        let base = 0, grav = 0, exe = 0; lineas.forEach(l => { base += l.costo_total; l.exento ? exe += l.costo_total : grav += l.costo_total; });
+        f.detalle = lineas.map(l => { const i = ins.find(z => z.id === l.insumo_id); return { ...l, nombre: i?.nombre, unidad: i?.unidad, clase: i?.clase_costo || 'directo', costo_unit: l.costo_total / l.cantidad }; });
+        Object.assign(f, { base_usd: r2(base), iva_usd: r2(grav * 0.16), exento_usd: r2(exe), monto_usd: r2(base + grav * 0.16) }); guardarDemo();
+      } else await rpc('pos_factura_corregir_lineas', { p_id: f.id, p_lineas: lineas, p_motivo: motivo });
+      cerrarModal(); toast('Factura corregida: inventario y costo ajustados'); DEMO ? pintarAdmin() : refrescarAdmin();
+    }, err); };
 }
 function anularFactura(f) {
   const motivo = prompt(`Anular la factura ${f.numero} (${usd(f.monto_usd)}). Se saca del inventario la mercancía que entró con ella y se borran sus pagos.\n\n¿Por qué se anula?`);
@@ -5893,12 +5951,13 @@ function verFactura(f) {
       ${f.nota ? `<p class="ayuda">Nota: ${esc(f.nota)}</p>` : ''}
     </div>
     <div class="modal-pie">${f.foto_path || f.foto_data ? '<button type="button" class="btn btn-sec" id="vf-foto">📷 Ver foto</button>' : '<span class="ayuda">Sin foto</span>'}
-      ${S.perfil.rol === 'dueno' ? '<button type="button" class="btn btn-sec" id="vf-editar">✏️ Corregir</button><button type="button" class="link rojo" id="vf-anular">Anular factura</button>' : ''}
+      ${S.perfil.rol === 'dueno' ? '<button type="button" class="btn btn-sec" id="vf-editar">✏️ Corregir datos</button>' + (det.length ? '<button type="button" class="btn btn-sec" id="vf-lineas">🧾 Corregir lo recibido</button>' : '') + '<button type="button" class="link rojo" id="vf-anular">Anular factura</button>' : ''}
       <span class="espacio"></span>${saldoFactura(f) > 0.009 && puede('gastos') ? '<button type="button" class="btn btn-sec" id="vf-pagar">💵 Registrar pago</button>' : ''}<button type="button" class="btn btn-primario" id="vf-x">Cerrar</button></div>`, 720);
   r.querySelector('#vf-x').onclick = cerrarModal;
   engancharPagos(r, f.abonos || [], () => {});
   if (r.querySelector('#vf-pagar')) r.querySelector('#vf-pagar').onclick = () => pagarFactura(f);
   if (r.querySelector('#vf-editar')) r.querySelector('#vf-editar').onclick = () => corregirFactura(f);
+  if (r.querySelector('#vf-lineas')) r.querySelector('#vf-lineas').onclick = () => corregirLineasFactura(f);
   if (r.querySelector('#vf-anular')) r.querySelector('#vf-anular').onclick = () => anularFactura(f);
   if (r.querySelector('#vf-foto')) r.querySelector('#vf-foto').onclick = () => verFotoFactura(f);
 }
