@@ -1529,8 +1529,15 @@ function abrirCobro() {
       if (/Sin (existencia|stock)/.test(e.message)) cargarBloqueos().then(() => { pintarProductos(); });
       // El precio cambió mientras la caja estaba abierta (23/11/2026): se recarga el menú y la venta queda con el precio nuevo
       if (/no cubre el total|no se vende en esta tienda/.test(e.message)) {
-        $('c-error').textContent = 'Los precios cambiaron desde que se abrió la pantalla. Ya se actualizaron: cierra esta ventana, revisa el total nuevo y cobra otra vez.';
-        recargarVenta().then(() => { pintarTicket(); });
+        // 10/12/2026 (dueño): ya no hay que cerrar la ventana a mano: se recarga el menú y la ventana de cobro se abre sola con el total nuevo
+        $('c-error').textContent = 'Los precios cambiaron. Actualizando el total…';
+        recargarVenta().then(() => {
+          pintarTicket(); enviando = false;
+          if (!S.carrito.length) { $('modal-raiz').innerHTML = ''; return toast('Los productos de esta venta ya no se venden en esta tienda.', true); }
+          const nuevo = calcularCarrito().total;
+          abrirCobro();
+          if ($('c-error')) { $('c-error').textContent = `⚠️ Cambiaron los precios: el total ahora es ${usd(nuevo)}. Vuelve a marcar el pago y cobra.`; $('c-error').classList.remove('oculto'); }
+        });
       }
       $('c-error').classList.remove('oculto');
       btn.textContent = 'Confirmar e imprimir'; enviando = false; pintarResumen();
