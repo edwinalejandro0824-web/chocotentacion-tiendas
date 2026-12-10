@@ -790,7 +790,7 @@ const api = {
       q('pos_grupos_opciones', 'id,nombre'),
       q('pos_opciones', 'id,grupo_id,nombre,orden,activa').eq('activa', true).order('orden'),
       q('pos_precios_opciones', 'opcion_id,tienda_id,precio_usd,disponible').eq('tienda_id', tiendaId),
-      q('pos_producto_grupos', 'producto_id,grupo_id,incluidas,obligatorio,permite_extras,valor_incluido_usd,orden'),
+      gruposDeTienda(tiendaId),
       q('pos_promociones', 'id,tienda_id,nombre,variante_id,cantidad,precio_usd,activa').eq('tienda_id', tiendaId).eq('activa', true),
       q('pos_formas_pago', 'id,nombre,moneda,pide_referencia,pide_banco,da_vuelto,es_efectivo,orden,es_credito,tiendas').eq('activa', true).order('orden'),
     ]);
@@ -2152,11 +2152,11 @@ const apiAdmin = {
       q('pos_grupos_opciones', 'id,nombre').order('id'),
       q('pos_opciones', 'id,grupo_id,nombre,orden,activa').order('orden'),
       q('pos_precios_opciones', 'opcion_id,tienda_id,precio_usd,disponible').eq('tienda_id', tiendaId),
-      q('pos_producto_grupos', 'producto_id,grupo_id,incluidas,obligatorio,permite_extras,valor_incluido_usd,orden'),
+      gruposDeTienda(tiendaId),
     ]);
     const err = res.find(r => r.error); if (err) throw err.error;
     const [categorias, productos, variantes, precios, grupos, opciones, precios_opciones, producto_grupos] = res.map(r => r.data);
-    return { categorias, productos, variantes, precios, grupos, opciones, precios_opciones, producto_grupos };
+    return { categorias, productos, variantes, precios, grupos, opciones, precios_opciones, producto_grupos, grupos_propios: res[7].propios || [] };
   },
   async guardarProducto(p) {
     if (DEMO) { const r = demoGuardarProducto(p); guardarDemo(); return r; }
@@ -2187,9 +2187,9 @@ const apiAdmin = {
     const { error } = await sb.rpc('pos_admin_quitar_categoria', { p_clave: A.clave, p_categoria: id });
     if (error) throw new Error(error.message);
   },
-  async productoGrupos(productoId, grupos) {   // etapa 32: qué opciones lleva un producto ya creado
+  async productoGrupos(productoId, grupos, todas = false) {   // etapa 32 / 71: qué opciones lleva un producto (en ESTA tienda)
     if (DEMO) { DEMO_DATA.producto_grupos = DEMO_DATA.producto_grupos.filter(g => g.producto_id !== productoId).concat(grupos.map(g => ({ producto_id: productoId, permite_extras: true, ...g }))); guardarDemo(); return; }
-    const { error } = await sb.rpc('pos_admin_producto_grupos', { p_clave: A.clave, p_producto: productoId, p_grupos: grupos });
+    const { error } = await sb.rpc('pos_admin_producto_grupos', { p_clave: A.clave, p_producto: productoId, p_grupos: grupos, p_tienda: S.tienda.id, p_todas: !!todas });
     if (error) throw new Error(error.message);
   },
   async guardarGrupo(g) {   // etapa 32: crear o renombrar un grupo de opciones
@@ -2364,6 +2364,31 @@ async function recargarAdmin() {
 
 const puedeRecargarMenu = () => S.tienda && !S.carrito?.length && !document.body.classList.contains('sin-caja') && !$('vista-venta')?.classList.contains('oculto');
 setInterval(() => { if (puedeRecargarMenu()) recargarVenta(); }, 10 * 60 * 1000);
+// 10/12/2026 (dueño): "cuando cambien el precio o algo, que se cambie solo en la caja". Cada 30 s se mira si el menú cambió
+// (pos_menu_version); si cambió y no se está cobrando, el menú se recarga (el carrito se queda y toma el precio nuevo).
+const MENU = { ver: null, pendiente: false, app: null };
+const cobrando = () => !!$('modal-raiz')?.innerHTML.trim();
+async function revisarMenu() {
+  if (DEMO || !S.tienda || typeof sb === 'undefined' || !sb) return;
+  try {
+    const { data, error } = await sb.rpc('pos_menu_version'); if (error || !data) return;
+    if (MENU.ver === null) { MENU.ver = data; return; }
+    if (data !== MENU.ver) { MENU.ver = data; MENU.pendiente = true; }
+    if (MENU.pendiente && !cobrando() && !$('vista-venta')?.classList.contains('oculto') && !document.body.classList.contains('sin-caja')) {
+      MENU.pendiente = false; const habia = S.carrito?.length; await recargarVenta(); if (habia) toast('Se actualizaron los precios del menú: revisa el total.');
+    }
+  } catch (e) { }
+}
+setInterval(revisarMenu, 30000);
+// Versión nueva del sistema publicada: si nadie está vendiendo, la página se renueva sola (cada 2 min se revisa)
+async function revisarVersionApp() {
+  if (DEMO || !('serviceWorker' in navigator)) return;
+  try { const t = await (await fetch('sw.js?v=' + Date.now(), { cache: 'no-store' })).text(); const v = (t.match(/CACHE = '([^']+)'/) || [])[1]; if (!v) return;
+    if (MENU.app === null) { MENU.app = v; return; }
+    if (v !== MENU.app && !S.carrito?.length && !cobrando()) location.reload();
+  } catch (e) { }
+}
+setInterval(revisarVersionApp, 120000); setTimeout(revisarVersionApp, 5000);
 // 30/11/2026 (dueño): un producto nuevo creado en Administración (ícono azul) aparece en la caja apenas vuelven a la ventana de vender
 let ultimaRecarga = Date.now();
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && Date.now() - ultimaRecarga > 20000 && puedeRecargarMenu()) { ultimaRecarga = Date.now(); recargarVenta(); } });
@@ -2500,7 +2525,9 @@ function editarGruposProducto(p) {
       <td><input class="txt num gp-inc" style="width:60px" inputmode="numeric" value="${x ? x.incluidas : 0}"></td>
       <td><input class="txt num gp-val" style="width:70px" inputmode="decimal" value="${x ? precioTxt(Number(x.valor_incluido_usd || 0)) : '0'}"></td>
       <td class="centro"><input type="checkbox" class="gp-obl" ${x?.obligatorio ? 'checked' : ''}></td></tr>`; }).join('')}</tbody></table>
-    <p class="ayuda">¿Falta un grupo (ej. "Sabor del helado")? Créalo en la pestaña Toppings y sabores con "+ Grupo nuevo".</p></div>
+    <p class="ayuda">¿Falta un grupo (ej. "Sabor del helado")? Créalo en la pestaña Toppings y sabores con "+ Grupo nuevo".</p>
+    <p class="ayuda" style="background:#FFF6E5;padding:8px 10px;border-radius:8px">🏪 Esto se guarda <b>solo para ${esc(S.tienda.nombre)}</b>. Las otras tiendas no cambian.${(D.grupos_propios || []).includes(p.id) ? '' : ' <small>(Ahora mismo ' + esc(S.tienda.nombre) + ' usa lo mismo que las demás.)</small>'}</p>
+    ${S.perfil?.rol === 'dueno' && !DEMO ? '<label class="interruptor"><input type="checkbox" id="gp-todas"><span>Ponerlo igual en <b>todas</b> las tiendas</span></label>' : ''}</div>
     <div class="modal-pie"><button class="btn btn-sec" id="gp-x">Cancelar</button><span class="espacio"></span><button class="btn btn-primario" id="gp-ok">Guardar</button></div>`, 640);
   r.querySelector('#gp-x').onclick = cerrarModal;
   r.querySelector('#gp-ok').onclick = async () => {
@@ -2508,7 +2535,9 @@ function editarGruposProducto(p) {
       const gid = Number(tr.dataset.g), viejo = act.get(gid);
       return { grupo_id: gid, incluidas: Math.max(0, Math.round(leerNum(tr.querySelector('.gp-inc').value) || 0)), valor_incluido_usd: Math.max(0, leerNum(tr.querySelector('.gp-val').value) || 0),
         obligatorio: tr.querySelector('.gp-obl').checked, permite_extras: true, orden: viejo?.orden ?? (i + 1) }; });
-    try { await apiAdmin.productoGrupos(p.id, grupos); cerrarModal(); toast('Opciones guardadas'); await recargarAdmin(); } catch (e) { toast(e.message, true); } };
+    const todas = !!r.querySelector('#gp-todas')?.checked;
+    if (todas && !confirm('¿Cambiar lo que lleva ' + p.nombre + ' en TODAS las tiendas?')) return;
+    try { await apiAdmin.productoGrupos(p.id, grupos, todas); cerrarModal(); toast(todas ? 'Guardado en todas las tiendas' : 'Guardado solo para ' + S.tienda.nombre); await recargarAdmin(); } catch (e) { toast(e.message, true); } };
 }
 
 function modalNuevoProducto() {
@@ -4071,6 +4100,12 @@ async function rpc(nombre, args = {}) {
   }
 }
 const REAL = { ventasRango: null, clientes: [], bajos: [] };
+// 10/12/2026 (etapa 71): lo que lleva cada producto es POR TIENDA (si la tienda guardó lo suyo; si no, lo de base)
+async function gruposDeTienda(tiendaId) {
+  const r = await sb.rpc('pos_grupos_tienda', { p_tienda: tiendaId });
+  if (!r.error) return { data: r.data.grupos || [], propios: r.data.propios || [], error: null };
+  return sb.from('pos_producto_grupos').select('producto_id,grupo_id,incluidas,obligatorio,permite_extras,valor_incluido_usd,orden');
+}
 const num = x => x == null ? x : Number(x);
 function ventaReal(v) {
   return { ...v, total_usd: num(v.total_usd), base_usd: num(v.base_usd), iva_usd: num(v.iva_usd), total_ves: num(v.total_ves),
