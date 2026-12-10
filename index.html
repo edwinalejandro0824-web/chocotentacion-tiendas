@@ -7498,8 +7498,8 @@ async function pintarSolpe(c) {
       <p class="ayuda">${esc(s.tienda || '')} · pidió ${esc(s.solicitante_nombre || '')} (${esc(s.area)}) · pagar el <b class="${s.estado === 'pendiente' && s.fecha_tope <= sumarDias(hoy, 2) ? 'rojo' : ''}">${fechaCorta(s.fecha_tope)}</b>${s.tipo ? ` · ${esc(s.tipo)}` : ''}</p>
       ${s.nota_dueno ? `<p class="ayuda">Nota del dueño: ${esc(s.nota_dueno)}</p>` : ''}
       ${s.estado === 'pendiente' ? `<footer>${dueno ? `<select class="sel corto sp-tipo" data-s="${s.id}"><option value="">Tipo de gasto…</option>${tiposOpt(s.tipo_gasto_id)}</select>
-          <button class="btn btn-sec" data-rech="${s.id}">Rechazar</button>${dueno ? `<button class="btn btn-sec" data-spmod="${s.id}">✏️ Modificar</button>` : ''}<button class="btn btn-primario" data-apr="${s.id}">Aprobar</button>` : `<button class="link" data-can="${s.id}">Cancelar mi solicitud</button>`}</footer>`
-        : s.estado === 'aprobada' && dueno && !DEMO ? `<footer><button class="btn btn-sec" data-spmod="${s.id}">${pagadaS(s) ? '✏️ Corregir (el balance la cruzó mal)' : '📅 Reprogramar o modificar'}</button></footer>` : ''}</article>`).join('')
+          <button class="btn btn-sec" data-rech="${s.id}">Rechazar</button>${dueno ? `<button class="btn btn-sec" data-spmod="${s.id}">✏️ Modificar</button><button class="btn btn-sec rojo" data-spdel="${s.id}">🗑 Eliminar</button>` : ''}<button class="btn btn-primario" data-apr="${s.id}">Aprobar</button>` : `<button class="link" data-can="${s.id}">Cancelar mi solicitud</button>`}</footer>`
+        : s.estado === 'aprobada' && dueno && !DEMO ? `<footer><button class="btn btn-sec" data-spmod="${s.id}">${pagadaS(s) ? '✏️ Corregir (el balance la cruzó mal)' : '📅 Reprogramar o modificar'}</button><button class="btn btn-sec rojo" data-spdel="${s.id}">🗑 Eliminar</button></footer>` : ''}</article>`).join('')
       || `<p class="vacio">${SOL.filtro === 'pendiente' ? 'No hay solicitudes por aprobar.' : 'No hay solicitudes aquí.'}</p>`}</div>`;
   const rec = () => pintarSolpe(c);
   c.querySelectorAll('[data-sf]').forEach(b => b.onclick = () => { SOL.filtro = b.dataset.sf; rec(); });
@@ -7585,6 +7585,15 @@ async function pintarSolpe(c) {
       if (!(p.monto > 0)) return err('Escribe el monto'); if (!p.fecha) return err('Escribe la fecha');
       guardando(r.querySelector('.btn-primario'), async () => { await rpc('pos_solpe_modificar', { p_id: s.id, p }); cerrarModal(); toast('Solicitud actualizada'); rec(); }, err); };
   });
+  // 10/12/2026 (mamá del dueño): eliminar una solicitud (queda cancelada con el motivo y sale del Plan de pagos)
+  c.querySelectorAll('[data-spdel]').forEach(b => b.onclick = () => { const s = D.solicitudes.find(x => x.id === Number(b.dataset.spdel));
+    const motivo = prompt(`¿Eliminar la solicitud N° ${s.id} (${s.descripcion}, ${usd(s.monto_usd)})?\nSale del Plan de pagos y no se puede deshacer.\n\nEscribe por qué la eliminas:`);
+    if (motivo === null) return; if (!limpiar(motivo)) return toast('Escribe por qué la eliminas', true);
+    guardando(b, async () => {
+      if (DEMO) { Object.assign(DX.solpe.find(x => x.id === s.id), { estado: 'cancelada', nota_dueno: 'Eliminada: ' + limpiar(motivo) });
+        const cx = (DX.cxp || []).find(x => x.id === s.cxp_id); if (cx) cx.estado = 'anulada'; guardarDemo(); }
+      else await rpc('pos_solpe_eliminar', { p_id: s.id, p_motivo: limpiar(motivo) });
+      toast('Solicitud eliminada'); rec(); }); });
   c.querySelectorAll('[data-spb]').forEach(b => b.onclick = () => { const s = D.solicitudes.find(x => x.id === Number(b.dataset.spb)); verBancos(s.beneficiario, '', s.bancos); });
   c.querySelector('#sp-frec').onclick = () => frecuentesSolpe(D, rec);
   c.querySelectorAll('[data-can]').forEach(b => b.onclick = () => { if (!confirm('¿Cancelar esta solicitud?')) return;
