@@ -6598,6 +6598,8 @@ function pintarConsolidado(c, ic, t, optsIns) {
   };
   c.querySelectorAll('[data-cp]').forEach(b => b.onclick = () => copiarTexto(msgProv(Number(b.dataset.cp))));
   if (c.querySelector('#cs-guias')) c.querySelector('#cs-guias').onclick = verGuias;
+  cargarBorradoresGuia().then(() => c.querySelectorAll('[data-guia]').forEach(b => { const d = GUIA_BORR[b.dataset.guia + '-' + (Number(b.dataset.gprov) || 0)];
+    if (d && !b.querySelector('.gb')) b.insertAdjacentHTML('beforeend', ` <span class="badge ok gb" title="Tiene cambios guardados del ${fechaCorta(d.actualizado.slice(0, 10))}">📝 guardada</span>`); }));
   c.querySelectorAll('[data-guia]').forEach(b => b.onclick = () => { const tid = Number(b.dataset.guia), gp = Number(b.dataset.gprov) || 0, ls = [];
     contado.filter(pid => pid === gp).forEach(pid => grupos.get(pid).forEach((x, iid) => { if (!x.por[tid]) return; const pr = presIns(iid);
       ls.push({ insumo_id: iid, cantidad: Math.round(x.por[tid] / pr.f * 100) / 100, concepto: x.nombre + (pr.f > 1 ? ' (' + pr.p + ')' : ''), precio: precioPres(iid), exento: !!pr.i?.iva_exento }); }));
@@ -6672,11 +6674,26 @@ function hojaRequisicionConsolidada(grupos, tiendas, orden) {
 }
 // ---- Guía de despacho ----
 // 30/11/2026 (dueño): la nota de despacho sale a nombre del PROVEEDOR de contado (Minimarket, Víveres Caribe…), no de Chocomundo
+// 10/12/2026 (dueño): los cambios de la nota/guía se GUARDAN (sin tomar número) para seguir mañana; se borran al imprimir
+let GUIA_BORR = {};
+async function cargarBorradoresGuia() {
+  if (DEMO) { try { GUIA_BORR = JSON.parse(localStorage.getItem('pos_demo_guias_borr') || '{}'); } catch (e) { GUIA_BORR = {}; } return; }
+  try { const l = await rpc('pos_guias_borradores'); GUIA_BORR = {}; (l || []).forEach(b => GUIA_BORR[b.tienda_id + '-' + b.proveedor_id] = { ...b.datos, actualizado: b.actualizado }); } catch (e) { }
+}
+async function guardarBorradorGuia(t, provId, datos) {
+  const k = t + '-' + (provId || 0);
+  if (datos) GUIA_BORR[k] = { ...datos, actualizado: new Date().toISOString() }; else delete GUIA_BORR[k];
+  if (DEMO) { try { localStorage.setItem('pos_demo_guias_borr', JSON.stringify(GUIA_BORR)); } catch (e) { } return; }
+  await rpc('pos_guia_borrador_guardar', { p_tienda: t, p_proveedor: provId || 0, p_datos: datos || null });
+}
 function abrirGuia(t, lineas, pedidos, provId = null, obs = '') {
   const ents = ENT?.entidades || [], rec = entTienda(t), pv = provId ? provDe(provId) : null;
-  const G = { emisor: entCentral().id, lineas: lineas.map(l => ({ ...l })), forma: 'Efectivo', obs };
+  const borr = GUIA_BORR[t + '-' + (provId || 0)];
+  const G = borr ? { emisor: borr.emisor ?? entCentral().id, emv: borr.emv, lineas: (borr.lineas || []).map(l => ({ ...l })), forma: borr.forma || 'Efectivo', obs: borr.obs ?? obs }
+                 : { emisor: entCentral().id, lineas: lineas.map(l => ({ ...l })), forma: 'Efectivo', obs };
   const r = abrirModal(`<div class="modal-cab"><h3 class="titulo">🧾 Guía de despacho · ${esc(tiendaNombre(t))}</h3>
-      <p>Lo de contado que la central compró y le manda a la tienda. Revisa cantidades y precios; al guardar toma el siguiente número y se imprime.</p></div>
+      <p>Lo de contado que la central compró y le manda a la tienda. Revisa cantidades y precios. Los cambios se <b>guardan solos</b> (puedes salir y seguir después); el número se toma solo al tocar "Guardar e imprimir".</p>
+      ${borr ? `<p class="ayuda">📝 Abriste la versión que guardaste el ${fechaCorta(String(borr.actualizado).slice(0, 10))}. <button class="link" id="gd-reset">Volver a lo que dice el pedido</button></p>` : ''}</div>
     <div class="modal-cuerpo"><div id="gd-error" class="mensaje-error oculto"></div>
       <div class="dos-campos"><label class="campo"><span>Sale de (emite)</span><select id="gd-em" class="sel">${pv ? `<option value="p${pv.id}" selected>${esc(pv.nombre)} (proveedor)</option>` : ''}${ents.map(e => `<option value="${e.id}" ${!pv && e.id === G.emisor ? 'selected' : ''}>${esc(e.nombre)}</option>`).join('') || (pv ? '' : `<option value="">${esc(NEGOCIO_NOMBRE)}</option>`)}</select></label>
         <div class="campo"><span>Para (razón social de la tienda)</span><b>${esc(rec.nombre)}</b><span class="ayuda">${esc(rec.rif || '')}</span></div></div>
@@ -6685,7 +6702,19 @@ function abrirGuia(t, lineas, pedidos, provId = null, obs = '') {
       <div class="dos-campos"><label class="campo"><span>Forma de pago</span><select id="gd-fp" class="sel">${['Efectivo', 'Transferencia', 'Pago Móvil', 'Otro'].map(x => `<option>${x}</option>`).join('')}</select></label>
         <label class="campo"><span>Observaciones</span><input id="gd-obs" class="txt" value="${esc(G.obs)}"></label></div>
       <div id="gd-tot" class="kpis kpis-chico"></div></div>
-    <div class="modal-pie"><button class="btn btn-sec" id="gd-x">Cancelar</button><span class="espacio"></span><button class="btn btn-primario" id="gd-ok">Guardar e imprimir</button></div>`, 900);
+    <div class="modal-pie"><button class="btn btn-sec" id="gd-x">Cerrar</button><span class="ayuda" id="gd-est"></span><span class="espacio"></span><button class="btn btn-sec" id="gd-guardar">💾 Guardar cambios (sin imprimir)</button><button class="btn btn-primario" id="gd-ok">Guardar e imprimir</button></div>`, 900);
+  if (G.emv && r.querySelector(`#gd-em option[value="${G.emv}"]`)) r.querySelector('#gd-em').value = G.emv;
+  if (r.querySelector('#gd-fp')) r.querySelector('#gd-fp').value = G.forma;
+  let tGuarda = null;
+  const datosBorr = () => ({ emv: r.querySelector('#gd-em').value, lineas: G.lineas, forma: r.querySelector('#gd-fp').value, obs: r.querySelector('#gd-obs').value });
+  const guardarYa = async (aviso) => { clearTimeout(tGuarda); const est = r.querySelector('#gd-est');
+    try { await guardarBorradorGuia(t, provId, datosBorr()); if (est) est.textContent = '✓ Cambios guardados'; if (aviso) toast('Cambios guardados. Puedes seguir mañana.'); }
+    catch (e) { if (est) est.textContent = '⚠️ No se pudo guardar: ' + e.message; } };
+  const autoGuardar = () => { const est = r.querySelector('#gd-est'); if (est) est.textContent = 'Guardando…'; clearTimeout(tGuarda); tGuarda = setTimeout(() => guardarYa(false), 700); };
+  r.querySelector('#gd-guardar').onclick = () => guardarYa(true);
+  ['#gd-em', '#gd-fp', '#gd-obs'].forEach(q => { const x = r.querySelector(q); if (x) x.addEventListener('change', autoGuardar); });
+  if (r.querySelector('#gd-reset')) r.querySelector('#gd-reset').onclick = async () => { if (!confirm('¿Descartar los cambios guardados y volver a lo que dice el pedido?')) return;
+    try { await guardarBorradorGuia(t, provId, null); } catch (e) { } cerrarModal(); abrirGuia(t, lineas, pedidos, provId, obs); };
   const pintar = () => {
     r.querySelector('#gd-l').innerHTML = G.lineas.map((l, k) => `<tr><td class="der"><input class="txt num gd-c" data-k="${k}" value="${fmtCant(l.cantidad)}" style="max-width:80px"></td>
       <td><input class="txt gd-d" data-k="${k}" value="${esc(l.concepto)}"></td><td class="der"><input class="txt num gd-p" data-k="${k}" value="${fmt.format(l.precio)}" style="max-width:100px"></td>
@@ -6693,21 +6722,22 @@ function abrirGuia(t, lineas, pedidos, provId = null, obs = '') {
     const ex = r2(G.lineas.filter(l => l.exento).reduce((a, l) => a + l.cantidad * l.precio, 0)), base = r2(G.lineas.filter(l => !l.exento).reduce((a, l) => a + l.cantidad * l.precio, 0));
     r.querySelector('#gd-tot').innerHTML = `<div><span>Total exento</span><b class="num">${usd(ex)}</b></div><div><span>Base imponible</span><b class="num">${usd(base)}</b></div>
       <div><span>IVA 16 %</span><b class="num">${usd(r2(base * 0.16))}</b></div><div><span>Total a pagar</span><b class="num">${usd(r2(ex + base * 1.16))}</b></div>`;
-    const leer = (cls, campo, fn) => r.querySelectorAll(cls).forEach(x => x.onchange = () => { G.lineas[x.dataset.k][campo] = fn(x); pintar(); });
+    const leer = (cls, campo, fn) => r.querySelectorAll(cls).forEach(x => x.onchange = () => { G.lineas[x.dataset.k][campo] = fn(x); pintar(); autoGuardar(); });
     leer('.gd-c', 'cantidad', x => leerNum(x.value) || 0); leer('.gd-p', 'precio', x => leerNum(x.value) || 0); leer('.gd-d', 'concepto', x => limpiar(x.value)); leer('.gd-e', 'exento', x => x.checked);
-    r.querySelectorAll('[data-q]').forEach(b => b.onclick = () => { G.lineas.splice(Number(b.dataset.q), 1); pintar(); });
+    r.querySelectorAll('[data-q]').forEach(b => b.onclick = () => { G.lineas.splice(Number(b.dataset.q), 1); pintar(); autoGuardar(); });
   };
   pintar();
-  r.querySelector('#gd-mas').onclick = () => { G.lineas.push({ cantidad: 1, concepto: '', precio: 0, exento: false }); pintar(); };
-  r.querySelector('#gd-x').onclick = cerrarModal;
+  r.querySelector('#gd-mas').onclick = () => { G.lineas.push({ cantidad: 1, concepto: '', precio: 0, exento: false }); pintar(); autoGuardar(); };
+  r.querySelector('#gd-x').onclick = async () => { if (tGuarda) await guardarYa(false); cerrarModal(); if (A.tab === 'compras') pintarAdmCompras(); };
   r.querySelector('#gd-ok').onclick = () => { const err = m => { r.querySelector('#gd-error').textContent = m; r.querySelector('#gd-error').classList.remove('oculto'); };
     const det = G.lineas.filter(l => l.cantidad > 0 && l.concepto); if (!det.length) return err('La guía no tiene renglones con cantidad');
     const emv = r.querySelector('#gd-em').value, esProv = emv.startsWith('p');
     const p = { tienda_id: t, emisor_id: esProv ? null : Number(emv) || null, proveedor_id: esProv ? Number(emv.slice(1)) : null, proveedor_nombre: esProv ? pv?.nombre : null, proveedor_rif: esProv ? pv?.rif : null, detalle: det, forma_pago: r.querySelector('#gd-fp').value, observaciones: limpiar(r.querySelector('#gd-obs').value) || null, pedidos };
     if (DEMO) { DX.guias = DX.guias || []; const ex = r2(det.filter(l => l.exento).reduce((a, l) => a + l.cantidad * l.precio, 0)), b = r2(det.filter(l => !l.exento).reduce((a, l) => a + l.cantidad * l.precio, 0));
       const g = { ...p, id: nid(), numero: DX.guias.length + 1, fecha: hoyVE(), detalle: det.map(l => ({ ...l, total: r2(l.cantidad * l.precio) })), exento_usd: ex, base_usd: b, iva_usd: r2(b * 0.16), total_usd: r2(ex + b * 1.16) };
-      DX.guias.unshift(g); guardarDemo(); cerrarModal(); return imprimirGuia(g); }
-    guardando(r.querySelector('#gd-ok'), async () => { const g = await rpc('pos_guia_crear', { p }); cerrarModal(); toast('Guía N° ' + String(g.numero).padStart(6, '0') + ' guardada'); imprimirGuia(g); }, err); };
+      DX.guias.unshift(g); guardarDemo(); clearTimeout(tGuarda); guardarBorradorGuia(t, provId, null); cerrarModal(); return imprimirGuia(g); }
+    guardando(r.querySelector('#gd-ok'), async () => { const g = await rpc('pos_guia_crear', { p }); clearTimeout(tGuarda); try { await guardarBorradorGuia(t, provId, null); } catch (e) { }
+      cerrarModal(); toast('Guía N° ' + String(g.numero).padStart(6, '0') + ' guardada'); imprimirGuia(g); }, err); };
 }
 function imprimirGuia(g) {
   const em = g.proveedor_id ? { nombre: g.proveedor_nombre || provDe(g.proveedor_id)?.nombre || '', rif: g.proveedor_rif || provDe(g.proveedor_id)?.rif || '', direccion: provDe(g.proveedor_id)?.direccion || '' } : entDe(g.emisor_id) || entCentral(), rc = entDe(g.receptor_id) || entTienda(g.tienda_id), [a, m, d] = g.fecha.split('-'), num = String(g.numero).padStart(6, '0');
