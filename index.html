@@ -5244,7 +5244,7 @@ function pintarAdmInventario() {
         <div class="rec-grid">
           <label class="campo"><span>N° de factura *</span><input id="rc-num" class="txt"></label>
           <label class="campo"><span>Fecha de la factura *</span><input id="rc-em" type="date" class="txt" value="${hoyVE()}" max="${hoyVE()}"></label>
-          <label class="campo"><span>Forma de pago *</span><select id="rc-pago" class="sel"><option value="credito">A crédito (queda por pagar)</option><option value="contado">De contado (ya está pagada)</option></select></label>
+          <label class="campo"><span>Forma de pago *</span><select id="rc-pago" class="sel"><option value="credito">A crédito (queda por pagar)</option><option value="contado">De contado (ya está pagada)</option><option value="prepagado">Ya se pagó antes (prepagado)</option></select></label>
           <label class="campo" id="rc-cred"><span>Días de crédito</span><select id="rc-dias" class="sel">${[1, 2, 3, 4, 5, 7, 10, 15, 21, 30, 45].map(d => `<option value="${d}" ${d === 15 ? 'selected' : ''}>${d} ${d === 1 ? 'día' : 'días'}</option>`).join('')}<option value="otro">Otro…</option></select></label>
           <label class="campo oculto" id="rc-ref-c"><span>Cómo se pagó</span><input id="rc-ref" class="txt" placeholder="Pago Móvil, transferencia, efectivo…"></label>
         </div>
@@ -5271,16 +5271,18 @@ function pintarAdmInventario() {
       $('rc-rif-ver').value = p?.rif || (o === 'central' ? 'No aplica' : '');
       $('rc-nuevo').classList.toggle('oculto', o !== 'nuevo');
       $('rc-fac').classList.toggle('oculto', o === 'central');
-      if (p?.condicion) { $('rc-pago').value = p.condicion === 'prepagado' ? 'contado' : p.condicion;
+      if (p?.condicion) { $('rc-pago').value = p.condicion;
         if (p.condicion === 'credito' && p.dias_credito) { if (![...$('rc-dias').options].some(x => Number(x.value) === p.dias_credito)) $('rc-dias').add(new Option(p.dias_credito + ' días', p.dias_credito));
           $('rc-dias').value = String(p.dias_credito); }
         setTimeout(() => $('rc-pago').onchange && $('rc-pago').onchange()); }
     };
     const pintarPago = () => {
-      const contado = $('rc-pago').value === 'contado';
-      $('rc-cred').classList.toggle('oculto', contado); $('rc-ref-c').classList.toggle('oculto', !contado);
+      // 11/12/2026 (mamá del dueño): 3ª opción "ya se pagó antes" (prepagado): queda pagada pero NO se manda otra vez al balance
+      const fp = $('rc-pago').value, contado = fp !== 'credito';
+      $('rc-cred').classList.toggle('oculto', contado); $('rc-ref-c').classList.toggle('oculto', fp !== 'contado');
       const em = $('rc-em').value || hoyVE();
-      $('rc-vence').textContent = contado ? 'Queda registrada como PAGADA.' : `Queda POR PAGAR. Vence el ${fechaLarga(sumarDias(em, Number($('rc-dias').value)))}.`;
+      $('rc-vence').textContent = fp === 'prepagado' ? 'Queda PAGADA. Como ya se pagó antes (por Gastos y pagos, una solicitud de pago o una salida de caja), NO se manda otra vez al balance.'
+        : contado ? 'Queda registrada como PAGADA (este pago se manda al balance).' : `Queda POR PAGAR. Vence el ${fechaLarga(sumarDias(em, Number($('rc-dias').value)))}.`;
     };
     $('rc-origen').onchange = pintarOrigen; $('rc-pago').onchange = pintarPago; $('rc-dias').onchange = () => { const sd = $('rc-dias'); if (sd.value === 'otro') { const n = parseInt(soloDigitos(prompt('¿Cuántos días de crédito? (1 a 365)') || ''), 10);
         if (n >= 1 && n <= 365) { if (![...sd.options].some(x => Number(x.value) === n)) sd.add(new Option(n + (n === 1 ? ' día' : ' días'), n), sd.options[sd.options.length - 1]); sd.value = String(n); } else sd.value = '15'; } pintarPago(); }; $('rc-em').onchange = pintarPago;
@@ -5363,7 +5365,7 @@ function pintarAdmInventario() {
       const nuevo = o === 'nuevo' ? { nombre: limpiar($('rc-n-nombre').value), rif: limpiar($('rc-n-rif').value).toUpperCase(), telefono: soloDigitos($('rc-n-tel').value) } : null;
       if (nuevo && nuevo.nombre.length < 2) return err('Escribe el nombre del proveedor nuevo');
       if (nuevo && nuevo.rif.replace(/[^A-Z0-9]/g, '').length < 6) return err('Escribe el RIF del proveedor (ej. J-12345678-9)');
-      const num = limpiar($('rc-num').value), em = $('rc-em').value || hoyVE(), contado = $('rc-pago').value === 'contado';
+      const num = limpiar($('rc-num').value), em = $('rc-em').value || hoyVE(), contado = $('rc-pago').value !== 'credito', prepagado = $('rc-pago').value === 'prepagado';
       if (!central && !num) return err('Escribe el número de la factura');
       if (!central && em > hoyVE()) return err('La fecha de la factura no puede ser de mañana');
       const filas = [...ic.querySelectorAll('.fila-rec')].map(d => ({ id: Number(d.querySelector('.mv-ins').value), c: leerNum(d.querySelector('.mv-cant').value), m: leerNum(d.querySelector('.mv-costo').value), ex: d.querySelector('.mv-ex').checked, d }));
@@ -5386,7 +5388,7 @@ function pintarAdmInventario() {
           if (error) throw new Error('No se pudo subir la foto: ' + error.message);
         }
         const res = await rpc('pos_inv_recibir2', { p_clave: A.clave, p_tienda: t, p: { central, proveedor_id: provId, proveedor_nuevo: nuevo || undefined,
-          numero: num || null, emitida: em, vence, pagada: contado, referencia_pago: limpiar($('rc-ref').value) || null, foto_path, nota: nota || null,
+          numero: num || null, emitida: em, vence, pagada: contado, prepagado, referencia_pago: prepagado ? null : limpiar($('rc-ref').value) || null, foto_path, nota: nota || null,
           pedido_id: ped?.id || null, lineas: filas.map(x => ({ insumo_id: x.id, cantidad: x.c, costo_total: x.m, exento: x.ex })) } });
         INV.pedido = null; toast(`Entrada registrada por ${usd(Number(res.total))}`); INV.sub = 'existencias'; refrescarAdmin(); }, err);
       // demo
