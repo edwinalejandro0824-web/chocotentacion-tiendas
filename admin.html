@@ -6931,15 +6931,32 @@ const BANCO = { cuenta: null, tienda: undefined };
 async function pintarCajaFabrica(c) {
   c.innerHTML = '<p class="ayuda">Cargando…</p>';
   let d; try { d = await rpc('pos_caja_fabrica_datos'); } catch (e) { c.innerHTML = `<p class="mensaje-error">${esc(e.message)}</p>`; return; }
-  const movs = d.movs || [], rel = x => ({ envio: '⬆️ Entró', pago: '⬇️ Pago', ajuste: '⚖️ Ajuste' }[x] || x);
-  const enviadoU = r2(movs.filter(m => m.tipo === 'envio' && m.moneda === 'USD').reduce((a, m) => a + num(m.monto), 0)), enviadoV = r2(movs.filter(m => m.tipo === 'envio' && m.moneda === 'VES').reduce((a, m) => a + num(m.monto), 0));
+  const todos = d.movs || [], rel = x => ({ envio: '⬆️ Entró', pago: '⬇️ Pago', ajuste: '⚖️ Ajuste' }[x] || x);
+  const enviadoU = r2(todos.filter(m => m.tipo === 'envio' && m.moneda === 'USD').reduce((a, m) => a + num(m.monto), 0)), enviadoV = r2(todos.filter(m => m.tipo === 'envio' && m.moneda === 'VES').reduce((a, m) => a + num(m.monto), 0));
+  // 11/12/2026 (dueño): "lo que hay en la Fábrica pero por tienda": entró de cada tienda − lo pagado por cuenta de esa tienda
+  const SIN_T = 'Ajustes por conteo (sin tienda)', tdeM = m => m.tienda || SIN_T;
+  const nombresT = [...new Set(todos.map(tdeM))].sort((a, b) => (a === SIN_T) - (b === SIN_T) || a.localeCompare(b));
+  const sumT = (t, tipo, mon) => r2(todos.filter(m => tdeM(m) === t && m.moneda === mon && (tipo === 'entro' ? num(m.monto) > 0 : num(m.monto) < 0)).reduce((a, m) => a + num(m.monto), 0));
+  const filasT = nombresT.map(t => ({ t, eu: sumT(t, 'entro', 'USD'), pu: sumT(t, 'sale', 'USD'), ev: sumT(t, 'entro', 'VES'), pv: sumT(t, 'sale', 'VES') }))
+    .map(x => ({ ...x, qu: r2(x.eu + x.pu), qv: r2(x.ev + x.pv) }));
+  if (!('cfT' in BANCO)) BANCO.cfT = '';
+  if (BANCO.cfT && !nombresT.includes(BANCO.cfT)) BANCO.cfT = '';
+  const movs = BANCO.cfT ? todos.filter(m => tdeM(m) === BANCO.cfT) : todos;
   c.innerHTML = `<p class="ayuda">Aquí entra el efectivo que las tiendas le mandan a la Fábrica (<b>Salida de caja → "Envío de efectivo a la Fábrica"</b>, o <b>Entrega de dinero → A la Fábrica</b> con la caja cerrada) y sale lo que se paga con <b>"Efectivo de la Fábrica $"</b> o <b>"Efectivo de la Fábrica Bs."</b> (facturas, otros por pagar, presupuesto: alquiler, cosas de la fábrica…).</p>
     <div class="kpis"><div class="kpi"><span>Debe haber en dólares</span><b class="num ${num(d.usd) < 0 ? 'rojo' : ''}">${usd(num(d.usd))}</b><i>enviado ${usd(enviadoU)}</i></div>
       <div class="kpi"><span>Debe haber en bolívares</span><b class="num ${num(d.ves) < 0 ? 'rojo' : ''}">${ves(num(d.ves))}</b><i>enviado ${ves(enviadoV)}</i></div></div>
-    <div class="adm-barra"><span class="espacio"></span><button class="btn btn-sec" id="cf-contar">⚖️ Cargar lo que hay de verdad</button></div>
+    ${filasT.length ? `<h4 style="margin:14px 0 4px">🏪 Por tienda</h4><p class="ayuda">De cada tienda: lo que mandó a la Fábrica, lo que se pagó con ese efectivo por cuenta de esa tienda, y lo que queda de ella. Toca una tienda para ver solo sus movimientos.</p>
+      <table class="tabla-simple"><thead><tr><th>Tienda</th><th class="der">Entró $</th><th class="der">Pagado $</th><th class="der">Queda $</th><th class="der">Entró Bs.</th><th class="der">Pagado Bs.</th><th class="der">Queda Bs.</th></tr></thead><tbody>
+      ${filasT.map(x => `<tr class="${BANCO.cfT === x.t ? 'activa' : ''}"><td><button class="link" data-cft="${esc(x.t)}">${esc(x.t)}</button></td><td class="der num">${usd(x.eu)}</td><td class="der num">${usd(-x.pu)}</td><td class="der num ${x.qu < 0 ? 'rojo' : ''}"><b>${usd(x.qu)}</b></td>
+        <td class="der num">${ves(x.ev)}</td><td class="der num">${ves(-x.pv)}</td><td class="der num ${x.qv < 0 ? 'rojo' : ''}"><b>${ves(x.qv)}</b></td></tr>`).join('')}
+      <tr><td><b>Total</b></td><td class="der num">${usd(filasT.reduce((a, x) => a + x.eu, 0))}</td><td class="der num">${usd(-filasT.reduce((a, x) => a + x.pu, 0))}</td><td class="der num"><b>${usd(num(d.usd))}</b></td>
+        <td class="der num">${ves(filasT.reduce((a, x) => a + x.ev, 0))}</td><td class="der num">${ves(-filasT.reduce((a, x) => a + x.pv, 0))}</td><td class="der num"><b>${ves(num(d.ves))}</b></td></tr></tbody></table>` : ''}
+    <div class="adm-barra"><b>${BANCO.cfT ? 'Movimientos de ' + esc(BANCO.cfT) + ' <button class="link" id="cf-todas">(ver todas)</button>' : 'Todos los movimientos'}</b><span class="espacio"></span><button class="btn btn-sec" id="cf-contar">⚖️ Cargar lo que hay de verdad</button></div>
     ${movs.length ? `<table class="tabla-simple"><thead><tr><th>Fecha</th><th>Qué</th><th>Detalle</th><th class="der">Monto</th></tr></thead><tbody>
       ${movs.map(m => `<tr><td>${fechaCorta(m.fecha)}</td><td>${rel(m.tipo)}</td><td>${esc(m.concepto || '')}</td><td class="der num ${num(m.monto) < 0 ? 'rojo' : ''}">${m.moneda === 'USD' ? usd(num(m.monto)) : ves(num(m.monto))}</td></tr>`).join('')}</tbody></table>`
       : '<p class="vacio">Todavía no hay envíos ni pagos con el efectivo de la Fábrica.</p>'}`;
+  c.querySelectorAll('[data-cft]').forEach(b => b.onclick = () => { BANCO.cfT = BANCO.cfT === b.dataset.cft ? '' : b.dataset.cft; pintarCajaFabrica(c); });
+  c.querySelector('#cf-todas')?.addEventListener('click', () => { BANCO.cfT = ''; pintarCajaFabrica(c); });
   c.querySelector('#cf-contar').onclick = () => {
     const r = abrirModal(`<form id="f-cf"><div class="modal-cab"><h3 class="titulo">⚖️ Lo que hay de verdad en la caja chica</h3><p>Cuenta el efectivo de la Fábrica. Si no coincide, la diferencia queda como ajuste y la caja chica queda igual a lo contado.</p></div>
       <div class="modal-cuerpo"><div id="cf-error" class="mensaje-error oculto"></div>
