@@ -1909,9 +1909,11 @@ async function dineroTienda(tid = S.tienda.id) {
     cadena, entregas: (DX.entregasDinero || []).filter(e => e.tienda_id === tid).slice().reverse() };
 }
 function abrirEntregaDinero(despues) {
-  const r = abrirModal(`<form id="f-ent"><div class="modal-cab"><h3 class="titulo">💵 Entrega de dinero al dueño · ${esc(S.tienda.nombre)}</h3>
-      <p>Se registra cuando un dueño (o quien él mande) se lleva efectivo de la tienda con la caja CERRADA. Con la caja abierta se hace en <b>Salida de caja</b> → "Entrega de dinero al dueño".</p></div>
+  const r = abrirModal(`<form id="f-ent"><div class="modal-cab"><h3 class="titulo">💵 Entrega de dinero · ${esc(S.tienda.nombre)}</h3>
+      <p>Se registra cuando se lleva efectivo de la tienda con la caja CERRADA (al dueño o a la Fábrica). Con la caja abierta se hace en <b>Salida de caja</b>.</p></div>
     <div class="modal-cuerpo"><div id="en-error" class="mensaje-error oculto"></div><div id="en-debe" class="ayuda"></div>
+      <label class="campo"><span>¿A dónde va? *</span><select id="en-dest" class="sel"><option value="dueno">Al dueño</option><option value="fabrica">🏭 A la Fábrica (caja chica)</option></select></label>
+      <label class="campo oculto" id="en-fab-c"><span>¿Abona una factura que la tienda le debe a la Fábrica?</span><select id="en-fab" class="sel"><option value="">No, solo va a la caja chica de la Fábrica</option></select></label>
       <div class="dos-campos"><label class="campo"><span>Dólares entregados</span><input id="en-usd" class="txt" inputmode="decimal" placeholder="0"></label>
       <label class="campo"><span>Bolívares entregados</span><input id="en-ves" class="txt" inputmode="decimal" placeholder="0"></label></div>
       <label class="campo"><span>¿Quién lo recibió? *</span><input id="en-rec" class="txt" placeholder="Nombre y apellido"></label>
@@ -1919,21 +1921,28 @@ function abrirEntregaDinero(despues) {
     <div class="modal-pie"><button type="button" class="btn btn-sec" id="en-no">Volver</button><span class="espacio"></span><button class="btn btn-primario">Registrar entrega</button></div></form>`, 520);
   dineroTienda().then(d => { if (d?.ultimo_cierre) r.querySelector('#en-debe').innerHTML = `Ahora debe haber <b>${usd(d.debe_usd)}</b> y <b>${ves(d.debe_ves)}</b> en la tienda.`; }).catch(() => {});
   r.querySelector('#en-no').onclick = () => { cerrarModal(); if (despues) despues(); };
+  let enFac = null;
+  r.querySelector('#en-dest').onchange = async () => { const fab = r.querySelector('#en-dest').value === 'fabrica'; r.querySelector('#en-fab-c').classList.toggle('oculto', !fab);
+    if (fab && !enFac) { try { enFac = DEMO ? [] : await rpc('pos_facturas_fabrica', { p_tienda: S.tienda.id }); } catch (e) { enFac = []; }
+      r.querySelector('#en-fab').innerHTML = '<option value="">No, solo va a la caja chica de la Fábrica</option>' + enFac.map(f => `<option value="${f.id}">Factura ${esc(f.numero)} · ${fechaCorta(f.emitida)} · debe ${usd(num(f.saldo))}</option>`).join(''); } };
   r.querySelector('#f-ent').onsubmit = async e => {
     e.preventDefault();
     const err = m => { r.querySelector('#en-error').textContent = m; r.querySelector('#en-error').classList.remove('oculto'); };
     const u = leerNum(r.querySelector('#en-usd').value) || 0, v = leerNum(r.querySelector('#en-ves').value) || 0, rec = limpiar(r.querySelector('#en-rec').value), nota = limpiar(r.querySelector('#en-nota').value);
     if (u < 0 || v < 0 || u + v <= 0) return err('Escribe cuánto se entrega'); if (rec.length < 3) return err('Escribe quién recibió el dinero');
-    if (!confirm(`¿Registrar que ${rec} recibió ${usd(u)} y ${ves(v)}?`)) return;
+    const dest = r.querySelector('#en-dest').value, facE = dest === 'fabrica' ? Number(r.querySelector('#en-fab').value) || null : null; let abE = null;
+    if (!confirm(`¿Registrar que ${rec} recibió ${usd(u)} y ${ves(v)}${dest === 'fabrica' ? ' para la caja chica de la Fábrica' : ''}?`)) return;
     try {
       if (DEMO) { if (S.turno) throw new Error('Hay una caja abierta: regístralo en Salida de caja'); DX.entregasDinero = DX.entregasDinero || [];
         DX.entregasDinero.push({ id: nid(), tienda_id: S.tienda.id, fecha: new Date().toISOString(), usd: r2(u), ves: r2(v), recibio: rec, nota, por: S.perfil.nombre }); guardarDemo(); }
-      else await rpc('pos_entrega_registrar', { p_tienda: S.tienda.id, p_usd: u, p_ves: v, p_recibio: rec, p_nota: nota || null });
+      else { const resE = await rpc('pos_entrega_registrar', { p_tienda: S.tienda.id, p_usd: u, p_ves: v, p_recibio: rec, p_nota: nota || null, p_destino: dest });
+        if (facE) { try { abE = await rpc('pos_fabrica_envio_abonar', { p_salida: null, p_entrega: resE.entrega_id, p_factura: facE }); }
+          catch (x) { toast('La entrega quedó registrada, pero no se pudo abonar la factura: ' + x.message, true); } } }
     } catch (x) { return err(x.message); }
-    $('impresion').innerHTML = `<div class="c g">CHOCOTENTACIÓN</div><div class="c">${esc(S.tienda.nombre)}</div><div class="c g">ENTREGA DE DINERO</div>
+    $('impresion').innerHTML = `<div class="c g">CHOCOTENTACIÓN</div><div class="c">${esc(S.tienda.nombre)}</div><div class="c g">${dest === 'fabrica' ? 'ENVÍO DE EFECTIVO A LA FÁBRICA' : 'ENTREGA DE DINERO'}</div>
       <div class="c">${esc(fechaHora(new Date().toISOString()))}</div><div class="sep"></div>
       <div class="r g"><span>Dólares</span><span>$${fmt.format(u)}</span></div><div class="r g"><span>Bolívares</span><span>Bs. ${fmt.format(v)}</span></div>
-      <div>Recibió: ${esc(rec)}</div>${nota ? `<div>Nota: ${esc(nota)}</div>` : ''}<div>Entregó: ${esc(S.perfil.nombre)}</div>
+      <div>Recibió: ${esc(rec)}</div>${nota ? `<div>Nota: ${esc(nota)}</div>` : ''}${abE ? `<div>Abona factura ${esc(abE.factura)}: $${fmt.format(num(abE.monto))} · queda debiendo $${fmt.format(num(abE.queda))}</div>` : ''}<div>Entregó: ${esc(S.perfil.nombre)}</div>
       <div style="margin-top:14px">Firma recibe: ____________________</div>`;
     window.print(); toast('Entrega registrada'); cerrarModal(); if (despues) despues();
   };
@@ -4782,7 +4791,9 @@ async function abrirSalida() {
       <div class="campo"><span>Sale de *</span><div class="opciones">${efect.map((f, i) => `<label class="op"><input type="radio" name="sa-forma" value="${f.id}" ${i === 0 ? 'checked' : ''}> ${esc(f.nombre)}</label>`).join('')}</div></div>
       <label class="campo"><span>Monto *</span><input id="sa-monto" class="txt num" inputmode="decimal" placeholder="0,00"></label>
       <label class="campo"><span>Motivo *</span><select id="sa-motivo" class="sel"><option value="">Elige el motivo…</option>
-        <option>Delivery</option><option>Compra de hielo</option><option>Compra menor de insumos</option><option>Adelanto a empleado</option><option>Pago a proveedor</option><option value="Pago de cuenta por pagar">💳 Pagar una solicitud de pago / cuenta por pagar</option><option value="Compra de mercancía">📦 Compra de mercancía o materia prima (factura)</option><option>Entrega de dinero al dueño</option><option>Otro</option></select></label>
+        <option>Delivery</option><option>Compra de hielo</option><option>Compra menor de insumos</option><option>Adelanto a empleado</option><option>Pago a proveedor</option><option value="Pago de cuenta por pagar">💳 Pagar una solicitud de pago / cuenta por pagar</option><option value="Compra de mercancía">📦 Compra de mercancía o materia prima (factura)</option><option>Entrega de dinero al dueño</option><option value="Envío de efectivo a la Fábrica">🏭 Envío de efectivo a la Fábrica (caja chica)</option><option>Otro</option></select></label>
+      <div id="sa-fab-c" class="campo oculto"><span>¿Abona una factura que la tienda le debe a la Fábrica?</span><select id="sa-fab" class="sel"><option value="">No, solo se envía a la caja chica de la Fábrica</option></select>
+        <small class="ayuda">El efectivo entra a la caja chica de la Fábrica. Si escoges una factura, además queda abonada (la tienda le debe menos a la Fábrica).</small></div>
       <div id="sa-cxp-c" class="campo oculto"><span>¿Cuál se está pagando? *</span><select id="sa-cxp" class="sel"><option value="">Cargando…</option></select>
         <small class="ayuda">El pago queda en esa cuenta (sale pagada en Gastos y pagos y va UNA sola vez al balance). No hagas otra solicitud.</small></div>
       <p id="sa-mp-ayuda" class="ayuda oculto">📦 Luego carga la factura en <b>Inventario → Recibir mercancía</b> como <b>contado</b> (así sube el inventario y el pago va al balance). Esta salida NO se manda al balance para no duplicarlo.</p>
@@ -4801,9 +4812,14 @@ async function abrirSalida() {
                          : await rpc('pos_cxp_para_caja', { p_tienda: S.tienda.id }); } catch (e) { cuentas = []; }
     sel.innerHTML = cuentas.length ? '<option value="">Elige la cuenta…</option>' + cuentas.map(c => `<option value="${c.id}">${esc(c.concepto)}${c.beneficiario ? ' · ' + esc(c.beneficiario) : ''} · falta ${usd(c.saldo)} · ${fechaCorta(c.vence)}</option>`).join('')
                                    : '<option value="">No hay cuentas por pagar de esta tienda</option>'; };
+  let fabFac = null;
+  const cargarFabFac = async () => { if (fabFac) return; const sel = r.querySelector('#sa-fab');
+    try { fabFac = DEMO ? [] : await rpc('pos_facturas_fabrica', { p_tienda: S.tienda.id }); } catch (e) { fabFac = []; }
+    sel.innerHTML = '<option value="">No, solo se envía a la caja chica de la Fábrica</option>' + fabFac.map(f => `<option value="${f.id}">Factura ${esc(f.numero)} · ${fechaCorta(f.emitida)} · debe ${usd(num(f.saldo))}</option>`).join(''); };
   r.querySelector('#sa-motivo').onchange = () => { const m = r.querySelector('#sa-motivo').value, esC = m === 'Pago de cuenta por pagar', esM = m === 'Compra de mercancía';
     r.querySelector('#sa-cxp-c').classList.toggle('oculto', !esC); r.querySelector('#sa-mp-ayuda').classList.toggle('oculto', !esM);
-    if (selP) { selP.closest('.campo').classList.toggle('oculto', esC || esM || m === 'Entrega de dinero al dueño'); if (esC || esM) selP.value = ''; }
+    const esF = m === 'Envío de efectivo a la Fábrica'; r.querySelector('#sa-fab-c').classList.toggle('oculto', !esF); if (esF) cargarFabFac();
+    if (selP) { selP.closest('.campo').classList.toggle('oculto', esC || esM || esF || m === 'Entrega de dinero al dueño'); if (esC || esM || esF) selP.value = ''; }
     if (esC) cargarCuentas();
     if (!selP) return; const re = PARTIDA_MOTIVO[m]; if (!re || selP.value) return;
     const t = partidas.find(x => re.test(x.nombre)) || partidas.find(x => re.test(x.linea || '')); if (t) selP.value = t.id; };
@@ -4823,7 +4839,9 @@ async function abrirSalida() {
     if (autorizo.length < 3) return err('Escribe quién autorizó la salida');
     const cxp = motivo === 'Pago de cuenta por pagar' ? Number(r.querySelector('#sa-cxp').value) || null : null;
     if (motivo === 'Pago de cuenta por pagar' && !cxp) return err('Elige cuál cuenta por pagar se está pagando');
-    if (['Entrega de dinero al dueño', 'Pago de cuenta por pagar', 'Compra de mercancía'].includes(motivo) && selP) selP.value = '';
+    if (['Entrega de dinero al dueño', 'Pago de cuenta por pagar', 'Compra de mercancía', 'Envío de efectivo a la Fábrica'].includes(motivo) && selP) selP.value = '';
+    const fabFactura = motivo === 'Envío de efectivo a la Fábrica' ? Number(r.querySelector('#sa-fab').value) || null : null;
+    let abonoFab = null;
     const cuenta = cxp ? cuentas.find(x => x.id === cxp) : null;
     if (cuenta) { const enUsd = f.moneda === 'VES' ? monto / (S.tasa || 1) : monto;
       if (enUsd > cuenta.saldo * 1.05 + 1 && !confirm(`Le falta ${usd(cuenta.saldo)} y estás sacando ${fmtMon(f.moneda, monto)}. ¿Seguro?`)) return; }
@@ -4833,13 +4851,16 @@ async function abrirSalida() {
     if (DEMO) { DX.salidas.push(s); if (cuenta) { const c = DX.cxp.find(x => x.id === cxp); c.pagado_usd = r2((c.pagado_usd || 0) + (f.moneda === 'VES' ? monto / (S.tasa || 1) : monto)); c.estado = c.pagado_usd >= c.monto_usd * 0.98 ? 'pagada' : 'abonada'; } guardarDemo(); }
     else {
       const b = r.querySelector('.btn-primario'); b.disabled = true;
-      try { await rpc('pos_registrar_salida', { p_tienda: S.tienda.id, p_forma_pago: fid, p_monto: r2(monto), p_motivo: motivo, p_detalle: detalle || null, p_autorizo: autorizo, p_tipo: selP?.value || null, p_cxp: cxp }); }
+      let resS;
+      try { resS = await rpc('pos_registrar_salida', { p_tienda: S.tienda.id, p_forma_pago: fid, p_monto: r2(monto), p_motivo: motivo, p_detalle: detalle || null, p_autorizo: autorizo, p_tipo: selP?.value || null, p_cxp: cxp }); }
       catch (x) { b.disabled = false; return err(x.message); }
+      if (fabFactura) { try { abonoFab = await rpc('pos_fabrica_envio_abonar', { p_salida: resS.id, p_entrega: null, p_factura: fabFactura }); }
+        catch (x) { toast('La salida quedó registrada, pero no se pudo abonar la factura: ' + x.message, true); } }
     }
     $('impresion').innerHTML = `<div class="c g">CHOCOTENTACIÓN</div><div class="c">${esc(S.tienda.nombre)}</div><div class="c g">SALIDA DE CAJA</div>
       <div class="c">${esc(fechaHora(s.fecha))} · Caja #${esc(S.turno.numero)}</div><div class="sep"></div>
       <div class="r g"><span>${esc(f.nombre)}</span><span>${fmtMon(f.moneda, s.monto)}</span></div>
-      <div>Motivo: ${esc(motivo)}${detalle ? ' · ' + esc(detalle) : ''}</div>${cuenta ? `<div>Paga: ${esc(cuenta.concepto)}</div>` : ''}<div>Autorizó: ${esc(autorizo)}</div><div>Cajero: ${esc(S.turno.cajero)}</div>
+      <div>Motivo: ${esc(motivo)}${detalle ? ' · ' + esc(detalle) : ''}</div>${cuenta ? `<div>Paga: ${esc(cuenta.concepto)}</div>` : ''}${abonoFab ? `<div>Abona factura ${esc(abonoFab.factura)}: $${fmt.format(num(abonoFab.monto))} · queda debiendo $${fmt.format(num(abonoFab.queda))}</div>` : ''}<div>Autorizó: ${esc(autorizo)}</div><div>Cajero: ${esc(S.turno.cajero)}</div>
       <div style="margin-top:14px">Firma de quien recibe: ______________</div>`;
     cerrarModal(); window.print(); toast('Salida registrada');
   };
@@ -6028,7 +6049,8 @@ function verFactura(f) {
 // ===================== PAGOS CON COMPROBANTE (etapa 41, 24/11/2026, dueño) =====================
 // Un solo formulario para pagar facturas, "otros por pagar" y líneas del presupuesto: fecha, $ o Bs (con tasa),
 // cómo se pagó, referencia y foto del comprobante. Se guarda en el POS y se manda al momento al balance en su partida.
-const METODOS_PAGO = ['Transferencia', 'Pago Móvil', 'Efectivo $', 'Efectivo Bs.', 'Zelle', 'Punto de venta', 'Binance / USDT', 'Otro'];
+// 11/12/2026 (dueño): "Efectivo de la Fábrica" = sale de la caja chica de la Fábrica (lo que las tiendas le envían)
+const METODOS_PAGO = ['Transferencia', 'Pago Móvil', 'Efectivo $', 'Efectivo Bs.', 'Efectivo de la Fábrica $', 'Efectivo de la Fábrica Bs.', 'Zelle', 'Punto de venta', 'Binance / USDT', 'Otro'];
 function abrirPago(o) {
   const tasa0 = Number(S.tasa?.tasa || 0), hoy = hoyVE();
   const r = abrirModal(`<form id="f-pago"><div class="modal-cab"><h3 class="titulo">💵 ${esc(o.titulo)}</h3><p>${o.sub || ''}</p></div>
@@ -6056,7 +6078,7 @@ function abrirPago(o) {
   g('#pg-mon').onchange = () => { const ves = g('#pg-mon').value === 'VES', m = leerNum(g('#pg-monto').value), t = leerNum(g('#pg-tasa').value);
     if (m > 0 && t > 0) g('#pg-monto').value = fmt.format(ves ? r2(m * t) : r2(m / t)); eq(); };
   g('#pg-met').onchange = () => { const v = g('#pg-met').value; if (/Bs\.|Pago Móvil|Punto/.test(v) && g('#pg-mon').value !== 'VES') { g('#pg-mon').value = 'VES'; g('#pg-mon').onchange(); }
-    if (/Efectivo \$|Zelle|Binance/.test(v) && g('#pg-mon').value !== 'USD') { g('#pg-mon').value = 'USD'; g('#pg-mon').onchange(); } };
+    if (/Efectivo \$|Fábrica \$|Zelle|Binance/.test(v) && g('#pg-mon').value !== 'USD') { g('#pg-mon').value = 'USD'; g('#pg-mon').onchange(); } };
   g('#pg-monto').oninput = eq; g('#pg-tasa').oninput = eq;
   // 07/12/2026 (mamá del dueño): un mismo pago en varias formas (parte en $, parte en Bs., etc.)
   const lineasExtra = () => [...r.querySelectorAll('.pg-linea')];
@@ -6905,6 +6927,34 @@ async function cargarCxpReal() {
 }
 // ---- 🏦 LIBRO DE BANCO (etapa 55, 30/11/2026, dueño): cuánto hay disponible vs. lo que hay que pagar ----
 const BANCO = { cuenta: null, tienda: undefined };
+// 11/12/2026 (dueño): caja chica de la Fábrica = efectivo que le envían las tiendas − lo que se paga con "Efectivo de la Fábrica"
+async function pintarCajaFabrica(c) {
+  c.innerHTML = '<p class="ayuda">Cargando…</p>';
+  let d; try { d = await rpc('pos_caja_fabrica_datos'); } catch (e) { c.innerHTML = `<p class="mensaje-error">${esc(e.message)}</p>`; return; }
+  const movs = d.movs || [], rel = x => ({ envio: '⬆️ Entró', pago: '⬇️ Pago', ajuste: '⚖️ Ajuste' }[x] || x);
+  const enviadoU = r2(movs.filter(m => m.tipo === 'envio' && m.moneda === 'USD').reduce((a, m) => a + num(m.monto), 0)), enviadoV = r2(movs.filter(m => m.tipo === 'envio' && m.moneda === 'VES').reduce((a, m) => a + num(m.monto), 0));
+  c.innerHTML = `<p class="ayuda">Aquí entra el efectivo que las tiendas le mandan a la Fábrica (<b>Salida de caja → "Envío de efectivo a la Fábrica"</b>, o <b>Entrega de dinero → A la Fábrica</b> con la caja cerrada) y sale lo que se paga con <b>"Efectivo de la Fábrica $"</b> o <b>"Efectivo de la Fábrica Bs."</b> (facturas, otros por pagar, presupuesto: alquiler, cosas de la fábrica…).</p>
+    <div class="kpis"><div class="kpi"><span>Debe haber en dólares</span><b class="num ${num(d.usd) < 0 ? 'rojo' : ''}">${usd(num(d.usd))}</b><i>enviado ${usd(enviadoU)}</i></div>
+      <div class="kpi"><span>Debe haber en bolívares</span><b class="num ${num(d.ves) < 0 ? 'rojo' : ''}">${ves(num(d.ves))}</b><i>enviado ${ves(enviadoV)}</i></div></div>
+    <div class="adm-barra"><span class="espacio"></span><button class="btn btn-sec" id="cf-contar">⚖️ Cargar lo que hay de verdad</button></div>
+    ${movs.length ? `<table class="tabla-simple"><thead><tr><th>Fecha</th><th>Qué</th><th>Detalle</th><th class="der">Monto</th></tr></thead><tbody>
+      ${movs.map(m => `<tr><td>${fechaCorta(m.fecha)}</td><td>${rel(m.tipo)}</td><td>${esc(m.concepto || '')}</td><td class="der num ${num(m.monto) < 0 ? 'rojo' : ''}">${m.moneda === 'USD' ? usd(num(m.monto)) : ves(num(m.monto))}</td></tr>`).join('')}</tbody></table>`
+      : '<p class="vacio">Todavía no hay envíos ni pagos con el efectivo de la Fábrica.</p>'}`;
+  c.querySelector('#cf-contar').onclick = () => {
+    const r = abrirModal(`<form id="f-cf"><div class="modal-cab"><h3 class="titulo">⚖️ Lo que hay de verdad en la caja chica</h3><p>Cuenta el efectivo de la Fábrica. Si no coincide, la diferencia queda como ajuste y la caja chica queda igual a lo contado.</p></div>
+      <div class="modal-cuerpo"><div id="cf-error" class="mensaje-error oculto"></div>
+        <div class="dos-campos"><label class="campo"><span>Dólares (el sistema dice ${usd(num(d.usd))})</span><input id="cf-u" class="txt num" inputmode="decimal" value="${fmt.format(num(d.usd))}"></label>
+          <label class="campo"><span>Bolívares (el sistema dice ${ves(num(d.ves))})</span><input id="cf-v" class="txt num" inputmode="decimal" value="${fmt.format(num(d.ves))}"></label></div>
+        <label class="campo"><span>Nota</span><input id="cf-n" class="txt" placeholder="Quién contó, por qué no cuadra…"></label></div>
+      <div class="modal-pie"><button type="button" class="btn btn-sec" id="cf-x">Cancelar</button><span class="espacio"></span><button class="btn btn-primario">Guardar</button></div></form>`, 560);
+    r.querySelector('#cf-x').onclick = cerrarModal;
+    r.querySelector('#f-cf').onsubmit = e => { e.preventDefault(); const u = leerNum(r.querySelector('#cf-u').value), v = leerNum(r.querySelector('#cf-v').value);
+      const err = m => { r.querySelector('#cf-error').textContent = m; r.querySelector('#cf-error').classList.remove('oculto'); };
+      if (!(u >= 0) || !(v >= 0)) return err('Escribe los dos montos (0 si no hay)');
+      guardando(r.querySelector('.btn-primario'), async () => { await rpc('pos_caja_fabrica_contar', { p_usd: r2(u), p_ves: r2(v), p_nota: limpiar(r.querySelector('#cf-n').value) || null });
+        cerrarModal(); toast('Caja chica actualizada'); pintarCajaFabrica(c); }, err); };
+  };
+}
 async function pintarBanco(c) {
   c.innerHTML = '<p class="ayuda">Cargando…</p>';
   const tiendasB = conFabrica(S.tiendas || []), esD = S.perfil?.rol === 'dueno';
@@ -7356,11 +7406,13 @@ function pintarAdmProveedores() {
       <div class="kpi"><span>Salidas de caja</span><b class="num">${usd(R.salUsd)}</b><i>${R.sal.length} salidas</i></div>
       <div class="kpi"><span>Utilidad ${R.completo ? 'del mes' : 'hasta hoy'}</span><b class="num ${R.util < 0 ? 'rojo' : 'verde'}">${usd(R.util)}</b><i>${R.completo ? 'mes completo' : `con la parte de los gastos que va del mes (${usd(R.gastosHasta)})`}</i></div>
       <div class="kpi"><span>Vencido sin pagar</span><b class="num ${vencido > 0 ? 'rojo' : ''}">${usd(vencido)}</b><i>facturas, presupuesto y otros</i></div></div>
-    <nav class="sub-tabs prov-vistas">${[['presupuesto', '📋 Presupuesto del mes'], ['plan', '📅 Plan de pagos'], ['facturas', '🧾 Facturas de proveedores'], ['gastos', `Otros por pagar${abiertasCxp.length ? ` (${abiertasCxp.length})` : ''}`], ...((S.perfil.rol === 'dueno' || puede('banco')) && !DEMO ? [['banco', '🏦 Banco y disponible']] : [])]
+    <nav class="sub-tabs prov-vistas">${[['presupuesto', '📋 Presupuesto del mes'], ['plan', '📅 Plan de pagos'], ['facturas', '🧾 Facturas de proveedores'], ['gastos', `Otros por pagar${abiertasCxp.length ? ` (${abiertasCxp.length})` : ''}`], ...((S.perfil.rol === 'dueno' || puede('banco')) && !DEMO ? [['banco', '🏦 Banco y disponible']] : []),
+      ...(!DEMO && (S.perfil.rol === 'dueno' || ((puede('banco') || puede('gastos')) && (S.tiendasSinCaja || []).some(t => t.id === 5))) ? [['cajafab', '🏭 Caja chica Fábrica']] : [])]
       .map(([k, n]) => `<button class="sub-tab ${PROV.vista === k ? 'activa' : ''}" data-pv="${k}">${n}</button>`).join('')}</nav><div id="prov-cont"></div>`;
   $('gp-mes').onchange = e => { GAS.mes = e.target.value || mesVE(); DEMO ? pintarAdmProveedores() : refrescarAdmin(); };
   raiz.querySelectorAll('[data-pv]').forEach(b => b.onclick = () => { PROV.vista = b.dataset.pv; DEMO ? pintarAdmProveedores() : refrescarAdmin(); });
   if (PROV.vista === 'banco') return pintarBanco($('prov-cont'));
+  if (PROV.vista === 'cajafab') return pintarCajaFabrica($('prov-cont'));
   if (PROV.vista === 'gastos') return pintarGastosPorPagar($('prov-cont'));
   if (PROV.vista === 'plan') return pintarPlanPagos($('prov-cont'));
   if (PROV.vista === 'presupuesto') return pintarPresupuesto($('prov-cont'));
