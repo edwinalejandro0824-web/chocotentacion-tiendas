@@ -6187,6 +6187,32 @@ function presupuestoReabrir(tienda, linea, mes, despues) {
     toast('Listo: la línea quedó abierta otra vez'); (despues || (() => DEMO ? pintarAdmProveedores() : refrescarAdmin()))();
   } catch (z) { toast(z.message, true); } })();
 }
+// 10/12/2026 (dueño): el presupuesto es aproximado (ej. retenciones 150) y la contadora calcula el real (160): se cambia el monto
+// de ESE mes (aquí y en el balance) sin pagarlo y sin SOLPE; los meses siguientes no cambian
+function presupuestoMonto(tienda, linea, mes, actual, despues) {
+  const tasa0 = Number(S.tasa?.tasa) > 0 ? Number(S.tasa.tasa) : 0;
+  const r = abrirModal(`<form id="f-pm"><div class="modal-cab"><h3 class="titulo">✏️ Cambiar monto</h3><p><b>${esc(linea)}</b> · ${esc(nombreMes(mes.slice(0, 7)))}. Hoy dice <b>${usd(actual)}</b>. Pon el monto real (ej. lo que calculó la contadora). Cambia solo este mes, aquí y en el balance; no lo paga.</p></div><div class="modal-cuerpo">
+    <div id="pm-error" class="mensaje-error oculto"></div>
+    <div class="dos-campos"><label class="campo"><span>Moneda</span><select id="pm-mon" class="sel"><option value="USD">Dólares ($)</option><option value="VES">Bolívares (Bs.)</option></select></label>
+      <label class="campo"><span id="pm-ml">Monto real en dólares *</span><input id="pm-m" class="txt num" inputmode="decimal" value="${fmt.format(actual)}"></label></div>
+    <div class="campo oculto" id="pm-bs"><span>Tasa BCV (Bs. por $)</span><input id="pm-t" class="txt num" inputmode="decimal" value="${tasa0 ? fmt.format(tasa0) : ''}"><small class="ayuda" id="pm-eq"></small></div>
+    <label class="campo"><span>Nota (opcional)</span><input id="pm-n" class="txt" placeholder="Ej. cálculo de la contadora"></label></div>
+    <div class="modal-pie"><button type="button" class="btn btn-sec" id="pm-x">Cancelar</button><span class="espacio"></span><button class="btn btn-primario">Guardar monto</button></div></form>`, 520);
+  r.querySelector('#pm-x').onclick = cerrarModal;
+  const bs = () => r.querySelector('#pm-mon').value === 'VES', t = () => leerNum(r.querySelector('#pm-t').value), m = () => leerNum(r.querySelector('#pm-m').value);
+  const eq = () => { r.querySelector('#pm-bs').classList.toggle('oculto', !bs()); r.querySelector('#pm-ml').textContent = bs() ? 'Monto real en bolívares *' : 'Monto real en dólares *';
+    r.querySelector('#pm-eq').textContent = bs() && m() > 0 && t() > 0 ? 'Equivale a ' + usd(r2(m() / t())) : ''; };
+  r.querySelector('#pm-mon').onchange = () => { r.querySelector('#pm-m').value = ''; eq(); }; r.querySelector('#pm-m').oninput = eq; r.querySelector('#pm-t').oninput = eq;
+  r.querySelector('#f-pm').onsubmit = e => { e.preventDefault();
+    const err = x => { r.querySelector('#pm-error').textContent = x; r.querySelector('#pm-error').classList.remove('oculto'); };
+    if (bs() && !(t() > 0)) return err('Escribe la tasa'); if (!(m() >= 0) || r.querySelector('#pm-m').value.trim() === '') return err('Escribe el monto');
+    const monto = bs() ? r2(m() / t()) : r2(m());
+    let nota = limpiar(r.querySelector('#pm-n').value); if (bs()) nota = `Bs. ${fmt.format(r2(m()))} a tasa ${fmt.format(t())}` + (nota ? ' · ' + nota : '');
+    guardando(r.querySelector('.btn-primario'), async () => {
+      if (DEMO) { const f = presupuestoDemo(mes.slice(0, 7), tienda).filas.find(x => x.linea === linea); if (f) { f.presupuesto = monto; f.nota = 'Solo este mes: monto real'; } guardarDemo(); }
+      else await rpc('pos_presupuesto_monto', { p_clave: A.clave, p_tienda: tienda, p_linea: linea, p_mes: mes.slice(0, 7) + '-01', p_monto: monto, p_nota: nota || null });
+      cerrarModal(); toast(`Listo: ${linea} queda en ${usd(monto)} este mes`); (despues || (() => DEMO ? pintarAdmProveedores() : refrescarAdmin()))(); }, err); };
+}
 function presupuestoCerrar(tienda, linea, mes, pagado, presu, despues) {
   if (!confirm(`"${linea}" (${nombreMes(mes.slice(0, 7))}): presupuesto ${usd(presu)}, pagado ${usd(pagado)}.\n\n¿La diferencia de ${usd(r2(presu - pagado))} NO se paga?\nEse mes queda cerrado y deja de salir por pagar.`)) return;
   (async () => { try {
@@ -7225,7 +7251,7 @@ function pintarPlanPagos(cont) {
       return `<section class="graf plan-dia ${k === 'vencido' ? 'urgente' : ''}"><h4>${k === 'vencido' ? '⚠️ Vencido: pagar ya' : 'Vence el ' + fechaLarga(k) + (k === d.hoy ? ' (hoy)' : '')} <span class="ayuda">· ${usd(tot(xs))}</span></h4>${lineaDisp(k)}
       <table class="tabla-simple num"><thead><tr><th>Prioridad</th>${k === 'vencido' ? '<th>Venció</th>' : ''}<th>Tienda</th><th>Qué se paga</th><th>A quién</th><th>Tipo</th><th class="der">Por pagar</th><th></th></tr></thead><tbody>
       ${xs.map(x => { const [pr, cl] = prioridadPago(x, d.hoy); return `<tr><td><span class="badge ${cl}">${pr}</span></td>${k === 'vencido' ? `<td>${fechaCorta(x.vence)}</td>` : ''}<td>${esc(x.tienda)}</td><td>${esc(x.concepto)}</td>
-        <td>${esc(x.beneficiario || '')}${bancosPlan(x).length ? ` <button class="link" data-plb="${d.filas.indexOf(x)}" title="Datos para pagarle">🏦</button>` : ''}</td><td>${esc(x.clase)}</td><td class="der">${usd(x.saldo)}</td><td class="acciones">${puede('gastos') ? `<button class="link" data-plp="${d.filas.indexOf(x)}">💵 Pagar</button>` : ''}${x.tipo === 'presupuesto' && !x.cuota && puede('gastos') && x.monto - x.saldo > 0.009 ? `<button class="link" data-plcc="${d.filas.indexOf(x)}" title="La diferencia no se paga: el mes queda en lo pagado">✔ Cerrar con lo pagado (${usd(r2(x.monto - x.saldo))})</button>` : ''}${x.tipo === 'presupuesto' && puede('gastos') ? `<button class="link" data-plc="${d.filas.indexOf(x)}" title="Queda en $0 solo ese mes">No se paga</button>` : ''}</td></tr>`; }).join('')}</tbody></table></section>`; }).join('')
+        <td>${esc(x.beneficiario || '')}${bancosPlan(x).length ? ` <button class="link" data-plb="${d.filas.indexOf(x)}" title="Datos para pagarle">🏦</button>` : ''}</td><td>${esc(x.clase)}</td><td class="der">${usd(x.saldo)}</td><td class="acciones">${puede('gastos') ? `<button class="link" data-plp="${d.filas.indexOf(x)}">💵 Pagar</button>` : ''}${x.tipo === 'presupuesto' && !x.cuota && puede('gastos') && x.monto - x.saldo > 0.009 ? `<button class="link" data-plcc="${d.filas.indexOf(x)}" title="La diferencia no se paga: el mes queda en lo pagado">✔ Cerrar con lo pagado (${usd(r2(x.monto - x.saldo))})</button>` : ''}${x.tipo === 'presupuesto' && !x.cuota && puede('gastos') ? `<button class="link" data-plm="${d.filas.indexOf(x)}" title="Pon el monto real de este mes (no lo paga)">✏️ Cambiar monto</button>` : ''}${x.tipo === 'presupuesto' && puede('gastos') ? `<button class="link" data-plc="${d.filas.indexOf(x)}" title="Queda en $0 solo ese mes">No se paga</button>` : ''}</td></tr>`; }).join('')}</tbody></table></section>`; }).join('')
       || '<p class="vacio">No hay nada por pagar en este período. 🎉</p>'}`;
   $('pl-rango').onchange = e => { PROV.rango = e.target.value; DEMO ? pintarAdmProveedores() : refrescarAdmin(); };
   if ($('pl-hasta')) $('pl-hasta').onchange = e => { PROV.hasta = e.target.value; DEMO ? pintarAdmProveedores() : refrescarAdmin(); };
@@ -7237,6 +7263,7 @@ function pintarPlanPagos(cont) {
     pagarPresupuesto(x.tienda_id, x.linea || x.concepto, x.mes || (x.vence || hoyVE()).slice(0, 7) + '-01', x.saldo, despuesPlan); });
   cont.querySelectorAll('[data-plb]').forEach(b => b.onclick = () => { const x = d.filas[Number(b.dataset.plb)]; verBancos(x.beneficiario, x.rif, bancosPlan(x)); });
   cont.querySelectorAll('[data-plcc]').forEach(b => b.onclick = () => { const x = d.filas[Number(b.dataset.plcc)]; presupuestoCerrar(x.tienda_id, x.linea || x.concepto, x.mes || (x.vence || hoyVE()).slice(0, 7) + '-01', r2(x.monto - x.saldo), x.monto, despuesPlan); });
+  cont.querySelectorAll('[data-plm]').forEach(b => b.onclick = () => { const x = d.filas[Number(b.dataset.plm)]; presupuestoMonto(x.tienda_id, x.linea || x.concepto, x.mes || (x.vence || hoyVE()).slice(0, 7) + '-01', num(x.monto), despuesPlan); });
   cont.querySelectorAll('[data-plc]').forEach(b => b.onclick = () => { const x = d.filas[Number(b.dataset.plc)]; presupuestoCero(x.tienda_id, x.linea || x.concepto, x.mes || (x.vence || hoyVE()).slice(0, 7) + '-01', despuesPlan); });
   $('pl-wa').onclick = () => copiarTexto(textoPlan(d));
   $('pl-xls').onclick = () => copiarTexto(['Prioridad\tVence\tTienda\tQué se paga\tA quién\tTipo\tPor pagar',
@@ -7281,8 +7308,10 @@ function presupuestoDemo(mes, t = S.tienda.id) {
 const presActual = () => DEMO ? presupuestoDemo(GAS.mes || mesVE()) : (PRES && PRES.tienda_id === S.tienda.id ? PRES : { filas: [] });
 // pagado al 90 % o más = pagado (la diferencia suele ser la tasa del día en que se pagó en Bs.)
 // 02/12/2026: un impuesto cambia cada mes; si ya se pagó algo ese mes, la línea queda pagada
-const impPagado = f => f.seccion === 'impuesto' && num(f.pagado) > 0;
-const presFalta = f => f.cerrada || (f.presupuesto > 0 && f.pagado >= f.presupuesto * 0.9) || impPagado(f) ? 0 : r2(Math.max(f.presupuesto - f.pagado, 0));
+// 10/12/2026: si se puso el monto real del mes (✏️ Cambiar monto) se exige el monto completo: no vale el 90 % ni "impuesto con algún pago"
+const montoReal = f => String(f.nota || '').startsWith('Solo este mes: monto real');
+const impPagado = f => !montoReal(f) && f.seccion === 'impuesto' && num(f.pagado) > 0;
+const presFalta = f => f.cerrada || (f.presupuesto > 0 && (montoReal(f) ? f.pagado >= f.presupuesto - Math.max(0.5, f.presupuesto * 0.01) : f.pagado >= f.presupuesto * 0.9)) || impPagado(f) ? 0 : r2(Math.max(f.presupuesto - f.pagado, 0));
 function estadoPres(f, hoy = hoyVE()) {
   if (f.cerrada) return `<span class="badge ok" title="La diferencia no se paga este mes">Cerrado con lo pagado${f.presupuesto > f.pagado ? ` (no se pagó ${usd(f.presupuesto - f.pagado)})` : ''}</span>`;
   if (!f.presupuesto && f.pagado) return '<span class="badge abierta">Pagado sin presupuesto</span>';
@@ -7346,12 +7375,13 @@ function pintarPresupuesto(cont) {
       ${filas.map((f, i) => `<tr class="${f.seccion === 'costo_ventas' ? 'apagado' : ''}"><td>${esc(f.linea)}${f.nota ? `<br><span class="ayuda">${esc(f.nota)}</span>` : ''}</td><td>${SECCIONES_BAL[f.seccion] || ''}</td>
         <td class="der">${f.presupuesto ? usd(f.presupuesto) : '—'}</td><td>${f.fecha_tope ? fechaCorta(f.fecha_tope) : '—'}</td><td class="der">${f.pagado ? usd(f.pagado) : '—'}</td>
         <td class="der">${presFalta(f) ? `<b>${usd(presFalta(f))}</b>` : '—'}</td><td>${f.seccion === 'costo_ventas' ? '<span class="ayuda">va por facturas</span>' : estadoPres(f, hoy)}</td>
-        <td class="acciones">${f.seccion !== 'costo_ventas' && presFalta(f) > 0.009 && puede('gastos') ? `<button class="link" data-ppag="${i}">💵 Pagar</button>${num(f.pagado) > 0 ? `<button class="link" data-pcerr="${i}" title="La diferencia no se paga: el mes queda en lo pagado">✔ Cerrar con lo pagado</button>` : ''}<button class="link" data-pcero="${i}" title="Este mes no se paga: queda en $0 solo este mes">No se paga este mes</button>` : ''}${f.cerrada && puede('gastos') ? `<button class="link" data-preab="${i}">↩ Reabrir</button>` : ''}${(f.pagos || []).length ? `<button class="link" data-pp="${i}">Pagos (${f.pagos.length})</button>` : ''}</td></tr>`).join('')}
+        <td class="acciones">${f.seccion !== 'costo_ventas' && presFalta(f) > 0.009 && puede('gastos') ? `<button class="link" data-ppag="${i}">💵 Pagar</button>${num(f.pagado) > 0 ? `<button class="link" data-pcerr="${i}" title="La diferencia no se paga: el mes queda en lo pagado">✔ Cerrar con lo pagado</button>` : ''}<button class="link" data-pcero="${i}" title="Este mes no se paga: queda en $0 solo este mes">No se paga este mes</button>` : ''}${f.seccion !== 'costo_ventas' && !f.cerrada && puede('gastos') ? `<button class="link" data-pmon="${i}" title="Pon el monto real de este mes (no lo paga)">✏️ Cambiar monto</button>` : ''}${f.cerrada && puede('gastos') ? `<button class="link" data-preab="${i}">↩ Reabrir</button>` : ''}${(f.pagos || []).length ? `<button class="link" data-pp="${i}">Pagos (${f.pagos.length})</button>` : ''}</td></tr>`).join('')}
       <tr class="total"><td colspan="2">Total (sin mercancía)</td><td class="der">${usd(tot('presupuesto'))}</td><td></td><td class="der">${usd(tot('pagado'))}</td><td class="der">${usd(tot('falta'))}</td><td colspan="2"></td></tr></tbody></table>
       <p class="ayuda">La mercancía (materia prima y desechables) no se planifica aquí: va por las facturas de proveedores.</p>`
       : `<p class="vacio">Todavía no hay presupuesto de ${nombreMes(mes)} para ${esc(S.tienda.nombre)} en el balance. Llénalo en el balance → Presupuestos (monto y fecha tope de cada línea) y en máximo 30 minutos aparece aquí.</p>`}`;
   const tP = DEMO ? S.tienda.id : (P.tienda_id || S.tienda.id), mesP = mes + '-01';
   cont.querySelectorAll('[data-ppag]').forEach(b => b.onclick = () => { const f = filas[Number(b.dataset.ppag)]; pagarPresupuesto(tP, f.linea, mesP, presFalta(f)); });
+  cont.querySelectorAll('[data-pmon]').forEach(b => b.onclick = () => { const f = filas[Number(b.dataset.pmon)]; presupuestoMonto(tP, f.linea, mesP, r2(num(f.presupuesto))); });
   cont.querySelectorAll('[data-pcero]').forEach(b => b.onclick = () => { const f = filas[Number(b.dataset.pcero)]; presupuestoCero(tP, f.linea, mesP); });
   cont.querySelectorAll('[data-preab]').forEach(b => b.onclick = () => { const f = filas[Number(b.dataset.preab)]; presupuestoReabrir(tP, f.linea, mesP); });
   cont.querySelectorAll('[data-pcerr]').forEach(b => b.onclick = () => { const f = filas[Number(b.dataset.pcerr)]; presupuestoCerrar(tP, f.linea, mesP, r2(num(f.pagado)), r2(num(f.presupuesto))); });
