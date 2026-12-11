@@ -6951,25 +6951,29 @@ async function pintarCajaFabrica(c) {
         <td class="der num">${ves(x.ev)}</td><td class="der num">${ves(-x.pv)}</td><td class="der num ${x.qv < 0 ? 'rojo' : ''}"><b>${ves(x.qv)}</b></td></tr>`).join('')}
       <tr><td><b>Total</b></td><td class="der num">${usd(filasT.reduce((a, x) => a + x.eu, 0))}</td><td class="der num">${usd(-filasT.reduce((a, x) => a + x.pu, 0))}</td><td class="der num"><b>${usd(num(d.usd))}</b></td>
         <td class="der num">${ves(filasT.reduce((a, x) => a + x.ev, 0))}</td><td class="der num">${ves(-filasT.reduce((a, x) => a + x.pv, 0))}</td><td class="der num"><b>${ves(num(d.ves))}</b></td></tr></tbody></table>` : ''}
-    <div class="adm-barra"><b>${BANCO.cfT ? 'Movimientos de ' + esc(BANCO.cfT) + ' <button class="link" id="cf-todas">(ver todas)</button>' : 'Todos los movimientos'}</b><span class="espacio"></span><button class="btn btn-sec" id="cf-contar">⚖️ Cargar lo que hay de verdad</button></div>
+    <div class="adm-barra"><b>${BANCO.cfT ? 'Movimientos de ' + esc(BANCO.cfT) + ' <button class="link" id="cf-todas">(ver todas)</button>' : 'Todos los movimientos'}</b><span class="espacio"></span><button class="btn btn-primario" id="cf-contar">⚖️ Cargar lo que hay de cada tienda</button></div>
     ${movs.length ? `<table class="tabla-simple"><thead><tr><th>Fecha</th><th>Qué</th><th>Detalle</th><th class="der">Monto</th></tr></thead><tbody>
       ${movs.map(m => `<tr><td>${fechaCorta(m.fecha)}</td><td>${rel(m.tipo)}</td><td>${esc(m.concepto || '')}</td><td class="der num ${num(m.monto) < 0 ? 'rojo' : ''}">${m.moneda === 'USD' ? usd(num(m.monto)) : ves(num(m.monto))}</td></tr>`).join('')}</tbody></table>`
       : '<p class="vacio">Todavía no hay envíos ni pagos con el efectivo de la Fábrica.</p>'}`;
   c.querySelectorAll('[data-cft]').forEach(b => b.onclick = () => { BANCO.cfT = BANCO.cfT === b.dataset.cft ? '' : b.dataset.cft; pintarCajaFabrica(c); });
   c.querySelector('#cf-todas')?.addEventListener('click', () => { BANCO.cfT = ''; pintarCajaFabrica(c); });
   c.querySelector('#cf-contar').onclick = () => {
-    const r = abrirModal(`<form id="f-cf"><div class="modal-cab"><h3 class="titulo">⚖️ Lo que hay de verdad en la caja chica</h3><p>Cuenta el efectivo de la Fábrica. Si no coincide, la diferencia queda como ajuste y la caja chica queda igual a lo contado.</p></div>
+    // 11/12/2026 (dueño): "¿dónde cargo lo que la Fábrica tiene de cada tienda?" → una fila por tienda ($ y Bs.)
+    const ts = (S.tiendas || []).filter(t => t.id !== 5), queda = t => filasT.find(x => x.t === t.nombre) || { qu: 0, qv: 0 };
+    const r = abrirModal(`<form id="f-cf"><div class="modal-cab"><h3 class="titulo">⚖️ Lo que hay en la Fábrica de cada tienda</h3><p>Escribe cuánto efectivo tiene HOY la Fábrica de cada tienda. Si no coincide con el sistema, la diferencia queda como ajuste de esa tienda y la caja chica queda igual a lo que escribiste.</p></div>
       <div class="modal-cuerpo"><div id="cf-error" class="mensaje-error oculto"></div>
-        <div class="dos-campos"><label class="campo"><span>Dólares (el sistema dice ${usd(num(d.usd))})</span><input id="cf-u" class="txt num" inputmode="decimal" value="${fmt.format(num(d.usd))}"></label>
-          <label class="campo"><span>Bolívares (el sistema dice ${ves(num(d.ves))})</span><input id="cf-v" class="txt num" inputmode="decimal" value="${fmt.format(num(d.ves))}"></label></div>
-        <label class="campo"><span>Nota</span><input id="cf-n" class="txt" placeholder="Quién contó, por qué no cuadra…"></label></div>
-      <div class="modal-pie"><button type="button" class="btn btn-sec" id="cf-x">Cancelar</button><span class="espacio"></span><button class="btn btn-primario">Guardar</button></div></form>`, 560);
+        <table class="tabla-simple"><thead><tr><th>Tienda</th><th>Dólares ($)</th><th>Bolívares (Bs.)</th></tr></thead><tbody>
+        ${ts.map(t => `<tr data-t="${t.id}"><td>${esc(t.nombre)}<br><small class="ayuda">el sistema dice ${usd(queda(t).qu)} · ${ves(queda(t).qv)}</small></td>
+          <td><input class="txt num cf-u" inputmode="decimal" value="${fmt.format(queda(t).qu)}"></td><td><input class="txt num cf-v" inputmode="decimal" value="${fmt.format(queda(t).qv)}"></td></tr>`).join('')}</tbody></table>
+        <label class="campo"><span>Nota</span><input id="cf-n" class="txt" placeholder="Quién contó, de dónde salen los montos…"></label></div>
+      <div class="modal-pie"><button type="button" class="btn btn-sec" id="cf-x">Cancelar</button><span class="espacio"></span><button class="btn btn-primario">Guardar</button></div></form>`, 640);
     r.querySelector('#cf-x').onclick = cerrarModal;
-    r.querySelector('#f-cf').onsubmit = e => { e.preventDefault(); const u = leerNum(r.querySelector('#cf-u').value), v = leerNum(r.querySelector('#cf-v').value);
+    r.querySelector('#f-cf').onsubmit = e => { e.preventDefault();
       const err = m => { r.querySelector('#cf-error').textContent = m; r.querySelector('#cf-error').classList.remove('oculto'); };
-      if (!(u >= 0) || !(v >= 0)) return err('Escribe los dos montos (0 si no hay)');
-      guardando(r.querySelector('.btn-primario'), async () => { await rpc('pos_caja_fabrica_contar', { p_usd: r2(u), p_ves: r2(v), p_nota: limpiar(r.querySelector('#cf-n').value) || null });
-        cerrarModal(); toast('Caja chica actualizada'); pintarCajaFabrica(c); }, err); };
+      const datos = [...r.querySelectorAll('tr[data-t]')].map(tr => ({ tienda_id: Number(tr.dataset.t), usd: r2(leerNum(tr.querySelector('.cf-u').value) || 0), ves: r2(leerNum(tr.querySelector('.cf-v').value) || 0) }));
+      if (datos.some(x => !(x.usd >= 0) || !(x.ves >= 0))) return err('Escribe los montos (0 si no hay)');
+      guardando(r.querySelector('.btn-primario'), async () => { await rpc('pos_caja_fabrica_contar_tiendas', { p: datos, p_nota: limpiar(r.querySelector('#cf-n').value) || null });
+        cerrarModal(); toast('Listo: la caja chica quedó con lo de cada tienda'); pintarCajaFabrica(c); }, err); };
   };
 }
 async function pintarBanco(c) {
