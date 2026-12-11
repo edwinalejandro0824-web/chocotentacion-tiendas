@@ -2984,8 +2984,8 @@ function pintarNomPeriodo(c) {
     setTimeout(() => { const a = document.activeElement, key = a?.dataset?.l ? [a.dataset.l, a.dataset.k] : null; pintarNomPeriodo(c);
       if (key) { const n = c.querySelector(`.nm-in[data-l="${key[0]}"][data-k="${key[1]}"]`); if (n) { n.focus(); n.select?.(); } } }, 0); });
   c.querySelectorAll('[data-desc]').forEach(b => b.onclick = () => editarDescuentos(lineas.find(x => x.id === Number(b.dataset.desc)), () => pintarNomPeriodo(c)));
-  c.querySelectorAll('[data-rec]').forEach(b => b.onclick = () => { const l = lineas.find(x => x.id === Number(b.dataset.rec)); nomImprimir([nomReciboHTML(l.t, p, l.datos, l.calculo)], 'Recibo ' + nomNombre(l.t)); });
-  $('nm-recibos').onclick = () => nomImprimir(lineas.map(l => nomReciboHTML(l.t, p, l.datos, l.calculo)), 'Recibos de nómina');
+  c.querySelectorAll('[data-rec]').forEach(b => b.onclick = () => { const l = lineas.find(x => x.id === Number(b.dataset.rec)); nomRecibosElegir(p, [l], nomNombre(l.t)); });
+  $('nm-recibos').onclick = () => nomRecibosElegir(p, lineas, '');
   $('nm-relacion').onclick = () => nomRelacionElegir(p, lineas);
   $('nm-xls').onclick = () => copiarTexto(['Centro\tTrabajador\tCédula\tCargo\tDías pagados\tHoras\tHoras extra\tSueldo ley Bs\tIVSS\tRPE\tFAOV\tNeto ley Bs\tCestaticket $\tComplemento $\tTraslado $\tBono fijo $\tHoras extra $\tBono asistencia $\tTransporte físico $\tOtros $\tDescuentos $\tCuenta jurídica Bs\tCuenta personal $\tTotal $\tTotal Bs\tObservaciones',
     ...lineas.map(l => { const k = l.calculo; return [l.t.centro, nomNombre(l.t), l.t.cedula, l.t.cargo, k.dias_pagados ?? k.dias_trabajados, k.horas_total, k.horas_extra || 0, k.sueldo_bs || 0, k.ivss || 0, k.rpe || 0, k.faov || 0, k.ley_neto_bs,
@@ -3074,8 +3074,45 @@ function nomReciboHTML(t, p, d, k) {
     <p class="nota">${CLAUSULA_CESTATICKET}</p>
     <h3>3. Bono complemento alimentación</h3><table>${fila('Bono complemento alimentación', fmtCant(k.dias_pagados), '$' + b(k.complemento), 'Bs. ' + b(k.complemento * p.tasa))}</table>
     ${(() => { const usdT = r2(k.ley_neto_bs / p.tasa + k.ticket_usd + k.complemento); return `<p class="grande">TOTAL A RECIBIR: $${b(usdT)} (Bs. ${b(r2(k.juridica_bs + k.complemento * p.tasa))})</p>`; })()}`}
-    ${k.faltas && !k.por_horas ? `<p class="nota">Ausencias: ${k.faltas} día(s) no pagados</p>` : ''}${d.obs ? `<p><b>Observaciones:</b> ${esc(d.obs)}</p>` : ''}
+    ${k.faltas && !k.por_horas ? `<p class="nota">Ausencias: ${k.faltas} día(s) no pagados</p>` : ''}
     <div class="firma"><span>Recibí conforme: ______________________</span><span>C.I.: ______________</span></div></div>`;
+}
+// Recibo complementario (11/12/2026, Katherine): lo que se paga APARTE del legal (traslados, asistencia, guerra económica,
+// bono fijo, otros, descuentos, transporte físico). Uso interno: va al expediente, al trabajador no se le da copia.
+// Las observaciones de la línea son internas: NO salen en ningún recibo (solo en la relación de pago y su Excel).
+function nomReciboComplHTML(t, p, d, k) {
+  const ent = NOMD.entidades.find(e => e.id === t.entidad_id) || {}, b = n => fmt.format(n || 0), tasa = Number(p.tasa) || 0;
+  const filas = [], add = (c, usd, sig = 1) => { if (usd) filas.push({ c, usd: r2(usd) * sig }); };
+  if (k.tipo !== 'destajo') {
+    add('Bono traslados', k.traslado); add('Bono de asistencia', k.asistencia);
+    add(`Bono guerra económica (${fmtCant(k.horas_extra)} h extra × $${b(k.tarifa_extra)})`, k.pago_extra);
+  } else add('Bono traslados', k.traslado);
+  add('Bono fijo', k.bono_fijo);
+  (d.otros || []).forEach(x => add(esc(x.concepto) + (x.detalle ? ' · ' + esc(x.detalle) : ''), Number(x.monto)));
+  (d.descuentos || []).forEach(x => add('Descuento: ' + esc(x.concepto) + (x.detalle ? ' · ' + esc(x.detalle) : ''), Number(x.monto), -1));
+  if (k.desc_retardo) add('Descuento por retardos', k.desc_retardo, -1);
+  const fis = Number(k.transporte_fisico || 0), tot = r2(filas.reduce((a, x) => a + x.usd, 0) + fis);
+  return `<div class="recibo"><div class="cab"><div><h2>${esc(ent.nombre || NEGOCIO_NOMBRE)}</h2><div>RIF: ${esc(ent.rif || '—')}</div></div><div class="der"><b>RECIBO DE BONIFICACIÓN COMPLEMENTARIA</b><br><span class="nota">Uso interno · para el expediente</span><br>Período: ${fechaLarga(p.desde)} al ${fechaLarga(p.hasta)}<br>Fecha de pago: ${fechaLarga(p.fecha_pago)} · Tasa BCV ${b(tasa)}</div></div>
+    <table style="margin-top:6px"><tr><td><b>Trabajador:</b> ${esc(nomNombre(t))}</td><td><b>C.I.:</b> V-${esc(t.cedula)}</td><td><b>Cargo:</b> ${esc(t.cargo || '')}</td><td><b>Ingreso:</b> ${t.fecha_ingreso ? fechaLarga(t.fecha_ingreso) : '—'}</td></tr></table>
+    <h3>Bonificaciones adicionales al pago de ley</h3><table><tr><th>Concepto</th><th class="der">$</th><th class="der">Bs.</th></tr>
+      ${filas.length || fis ? filas.map(x => `<tr><td>${x.c}</td><td class="der">${x.usd < 0 ? '−' : ''}${b(Math.abs(x.usd))}</td><td class="der">${x.usd < 0 ? '−' : ''}${b(Math.abs(x.usd) * tasa)}</td></tr>`).join('') : '<tr><td colspan="3" class="nota">Sin bonificaciones adicionales en este período</td></tr>'}
+      ${fis ? `<tr><td>Bono transporte (entregado en Bs. efectivo)</td><td class="der">${b(fis)}</td><td class="der">${b(fis * tasa)}</td></tr>` : ''}
+      <tr class="tot"><td>Total bonificación complementaria</td><td class="der">${tot < 0 ? '−' : ''}$${b(Math.abs(tot))}</td><td class="der">${tot < 0 ? '−' : ''}Bs. ${b(Math.abs(tot) * tasa)}</td></tr></table>
+    <p class="nota">Estas bonificaciones se pagan aparte del recibo de ley (sueldo, cestaticket y bono complemento alimentación).</p>
+    <div class="firma"><span>Recibí conforme: ______________________</span><span>C.I.: ______________</span></div></div>`;
+}
+function nomRecibosElegir(p, ls, quien) {
+  const r = abrirModal(`<div class="modal-cab"><h3 class="titulo">Recibos${quien ? ' · ' + esc(quien) : ` (${ls.length} trabajadores)`}</h3></div><div class="modal-cuerpo">
+    <div class="opciones" style="flex-direction:column;gap:8px;align-items:stretch">
+      <button class="btn btn-primario" data-rk="ley">🧾 Recibo legal (para el trabajador)</button>
+      <button class="btn btn-sec" data-rk="comp">📁 Recibo complementario (interno, para el expediente)</button>
+      <button class="btn btn-sec" data-rk="ambos">Los dos</button></div>
+    <p class="ayuda" style="margin-top:10px">Las observaciones no salen en los recibos: están en la Relación de pago.</p></div>
+    <div class="modal-pie"><span class="espacio"></span><button class="btn btn-sec" id="rk-x">Cerrar</button></div>`, 460);
+  r.querySelector('#rk-x').onclick = cerrarModal;
+  r.querySelectorAll('[data-rk]').forEach(btn => btn.onclick = () => { const k = btn.dataset.rk, partes = [];
+    ls.forEach(l => { if (k !== 'comp') partes.push(nomReciboHTML(l.t, p, l.datos, l.calculo)); if (k !== 'ley') partes.push(nomReciboComplHTML(l.t, p, l.datos, l.calculo)); });
+    cerrarModal(); nomImprimir(partes, (k === 'comp' ? 'Recibos complementarios' : 'Recibos de nómina') + (quien ? ' ' + quien : '')); });
 }
 // Recibo de utilidades (04/12/2026, Katherine): igual a su formato "RECIBO DE PAGO DE UTILIDADES Y BONIFICACIÓN ÚNICA DE FIN DE AÑO"
 function reciboUtilidadesHTML(t, x, anio, tasa, emision) {
