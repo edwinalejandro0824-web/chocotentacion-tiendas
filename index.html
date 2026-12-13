@@ -6054,6 +6054,27 @@ function anularFactura(f) {
     else await rpc('pos_factura_anular', { p_id: f.id, p_motivo: motivo.trim() });
     cerrarModal(); toast('Factura anulada'); DEMO ? pintarAdmin() : refrescarAdmin(); });
 }
+// "¿Quién cargó esto?" (13/12/2026, mamá del dueño): quién y cuándo cargó, corrigió o pagó una factura o cuenta (rpc pos_historial)
+const HIST_ACC = { recibir_mercancia: 'Cargó la factura (recibió la mercancía)', guardar_factura: 'Cargó la factura', factura_editar: 'Corrigió los datos',
+  factura_corregir_lineas: 'Corrigió lo recibido', factura_anular: 'Anuló la factura', abono_factura: 'Registró un pago', cxp_guardar: 'Creó o editó la cuenta',
+  cxp_estado: 'Cambió el estado', cxp_pago: 'Registró un pago' };
+async function pintarHistorial(r) {
+  const el = r.querySelector('[data-hist]'); if (!el) return;
+  if (DEMO) { el.innerHTML = '<p class="ayuda">🕑 Quién lo cargó: se ve en la versión real.</p>'; return; }
+  const [tipo, id] = el.dataset.hist.split(':');
+  el.innerHTML = '<p class="ayuda">🕑 Buscando quién lo cargó…</p>';
+  try {
+    const h = await rpc('pos_historial', { p_tipo: tipo, p_id: Number(id) }) || [];
+    const hora = d => new Date(d).toLocaleString('es-VE', { timeZone: 'America/Caracas', day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+    const extra = x => { const d = x.detalle || {}, m = d.monto ?? d.usd;
+      if (x.accion === 'cxp_estado') return d.accion ? ` (${esc(d.accion)})` : '';
+      if (x.accion === 'factura_anular' || x.accion === 'factura_corregir_lineas') return d.motivo ? ` · motivo: ${esc(d.motivo)}` : '';
+      return m != null ? ` · ${usd(Number(m))}${d.metodo ? ' · ' + esc(d.metodo) : ''}${Number(d.de_mas) > 0 ? ` (${usd(Number(d.de_mas))} de más)` : ''}` : ''; };
+    el.innerHTML = `<h4 style="margin:10px 0 4px">🕑 Quién lo cargó y qué se le hizo</h4>` + (h.length
+      ? `<table class="tabla-simple"><tbody>${h.map(x => `<tr><td class="num">${hora(x.fecha)}</td><td><b>${esc(x.quien)}</b>${x.usuario ? ` <span class="ayuda">${esc(x.usuario)}</span>` : ''}</td><td>${HIST_ACC[x.accion] || esc(x.accion)}${extra(x)}</td></tr>`).join('')}</tbody></table>`
+      : '<p class="ayuda">No hay registro de quién lo cargó (lo creó el sistema solo, o se cargó antes de que se guardara el registro).</p>');
+  } catch (e) { el.innerHTML = `<p class="ayuda">No se pudo ver el historial: ${esc(e.message)}</p>`; }
+}
 function verFactura(f) {
   const p = DX.proveedores.find(x => x.id === f.proveedor_id), det = f.detalle || [];
   const tot = c => r2(det.filter(x => (x.clase || 'directo') === c).reduce((a, x) => a + Number(x.costo_total), 0));
@@ -6070,11 +6091,13 @@ function verFactura(f) {
       ${(f.abonos || []).length ? `<table class="tabla-simple num"><tbody>${f.abonos.map(a => filaPago({ ...a, usd: a.monto_usd, pago_id: null })).join('')}</tbody></table>` : '<p class="ayuda">Todavía no tiene pagos.</p>'}
       <p class="num">Saldo: <b>${usd(saldoFactura(f))}</b></p>
       ${f.nota ? `<p class="ayuda">Nota: ${esc(f.nota)}</p>` : ''}
+      <div class="historial" data-hist="factura:${f.id}"></div>
     </div>
     <div class="modal-pie">${f.foto_path || f.foto_data ? '<button type="button" class="btn btn-sec" id="vf-foto">📷 Ver foto</button>' : '<span class="ayuda">Sin foto</span>'}
       ${S.perfil.rol === 'dueno' ? '<button type="button" class="btn btn-sec" id="vf-editar">✏️ Corregir datos</button>' + (det.length ? '<button type="button" class="btn btn-sec" id="vf-lineas">🧾 Corregir lo recibido</button>' : '') + '<button type="button" class="link rojo" id="vf-anular">Anular factura</button>' : ''}
       <span class="espacio"></span>${saldoFactura(f) > 0.009 && puede('gastos') ? '<button type="button" class="btn btn-sec" id="vf-pagar">💵 Registrar pago</button>' : ''}<button type="button" class="btn btn-primario" id="vf-x">Cerrar</button></div>`, 720);
   r.querySelector('#vf-x').onclick = cerrarModal;
+  pintarHistorial(r);
   engancharPagos(r, f.abonos || [], () => {});
   if (r.querySelector('#vf-pagar')) r.querySelector('#vf-pagar').onclick = () => pagarFactura(f);
   if (r.querySelector('#vf-editar')) r.querySelector('#vf-editar').onclick = () => corregirFactura(f);
@@ -6170,7 +6193,8 @@ function abrirPago(o) {
       pagos.push({ fecha, metodo: lm, moneda: lv ? 'VES' : 'USD', monto_usd: lv ? null : r2(lmo), monto_bs: lv ? r2(lmo) : null, tasa: lv ? t : null,
         referencia: limpiar(l.querySelector('.pl-ref').value) || null, nota, usd: lv ? r2(lmo / t) : r2(lmo) }); }
     const total = r2(pagos.reduce((a, x) => a + x.usd, 0));
-    if (o.maximo != null && total > o.maximo + 0.01) return err(`El pago (${usd(total)}) es mayor que lo que falta (${usd(o.maximo)})`);
+    // 13/12/2026 (mamá del dueño): si se pagó de más (diferencia de tasa, redondeo) avisa pero deja seguir; queda como saldo a favor
+    if (o.maximo != null && total > o.maximo + 0.01 && !confirm(`⚠️ El pago (${usd(total)}) es mayor que lo que falta (${usd(o.maximo)}): ${usd(r2(total - o.maximo))} de más.\n\n¿Guardarlo igual? La diferencia queda a favor.`)) return;
     guardando(g('.btn-primario'), async () => {
       if (foto && !DEMO) { const path = `${o.tienda}/pagos/${hoy}-${Math.random().toString(36).slice(2, 10)}.${foto.ext}`;
         const { error } = await sb.storage.from('pos-facturas').upload(path, foto.blob, { contentType: foto.blob.type, upsert: false });
@@ -6596,10 +6620,14 @@ function pintarConsolidado(c, ic, t, optsIns) {
   const peds = (DX.pedidos || []).filter(p => incluye.includes(p.estado) && tipoPedido(p) === cTipo);
   const tiendas = [...new Map(peds.map(p => [p.tienda_id, p.tienda || tiendaNombre(p.tienda_id)])).entries()];
   const grupos = new Map();   // proveedor_id → Map(insumo_id → {nombre, unidad, total, por:{tienda:cant}})
+  // 13/12/2026 (mamá del dueño): en lo abierto sale solo lo que FALTA por llegar; lo que ya se recibió (cruce de la etapa 62) no vuelve a salir
+  const soloFalta = !['cerrados', 'todos'].includes(cver);
   peds.forEach(p => p.items.forEach(it => { const pid = it.proveedor_id ?? DX.insumos.find(i => i.id === it.insumo_id)?.proveedor_id ?? 0;
+    const cant = Number(it.cantidad) - (soloFalta && p.estado !== 'recibido' ? Number((p.recibido_det || {})[it.insumo_id] || 0) : 0);
+    if (cant <= 0.0001) return;
     if (!grupos.has(pid)) grupos.set(pid, new Map()); const g = grupos.get(pid);
     const x = g.get(it.insumo_id) || { nombre: it.nombre, unidad: it.unidad, total: 0, por: {} };
-    x.total += Number(it.cantidad); x.por[p.tienda_id] = (x.por[p.tienda_id] || 0) + Number(it.cantidad); g.set(it.insumo_id, x); }));
+    x.total += cant; x.por[p.tienda_id] = (x.por[p.tienda_id] || 0) + cant; g.set(it.insumo_id, x); }));
   grupos.forEach(g => g.forEach((x, iid) => { x.id = iid; }));
   const pk = (x, v) => { const f = presIns(x.id).f; return fmtCant(Math.round(v / f * 100) / 100); };
   const sep = x => tiendas.filter(([id]) => x.por[id]).map(([id, n]) => `${n} ${pk(x, x.por[id])}`).join(' · ');
@@ -7209,11 +7237,13 @@ function verCxp(c) {
       <h4 style="margin:10px 0 4px">Pagos</h4>
       ${(c.pagos || []).length ? `<table class="tabla-simple num"><tbody>${c.pagos.map(filaPago).join('')}</tbody></table>`
         : '<p class="ayuda">Todavía no hay pagos. Regístralo aquí con «Registrar pago» (se manda solo al balance), o se marca solo si la contadora lo carga en el balance.</p>'}
-      <p class="num">Falta: <b>${usd(saldoCxp(c))}</b></p>${c.nota ? `<p class="ayuda">Nota: ${esc(c.nota)}</p>` : ''}</div>
+      <p class="num">Falta: <b>${usd(saldoCxp(c))}</b></p>${c.nota ? `<p class="ayuda">Nota: ${esc(c.nota)}</p>` : ''}
+      <div class="historial" data-hist="cxp:${c.id}"></div></div>
     <div class="modal-pie">${!DEMO && S.perfil.rol === 'dueno' && (c.pagos || []).some(p => !p.pago_id) ? '<button type="button" class="btn btn-sec" data-acc="descruzar" title="Si el balance unió aquí un pago que no es de esto">🔗 Soltar pagos del balance</button>' : ''}${c.estado === 'anulada' || c.estado === 'pagada' ? '<button type="button" class="btn btn-sec" data-acc="reabrir">Volver a por pagar</button>'
       : '<button type="button" class="btn btn-sec" data-acc="anular">Anular</button><button type="button" class="btn btn-sec" data-acc="pagada">Marcar pagada a mano</button><button type="button" class="btn btn-sec" id="cxv-ed">Editar</button>'}
       <span class="espacio"></span>${c.estado === 'pendiente' || c.estado === 'abonada' ? '<button type="button" class="btn btn-primario" id="cxv-pagar">💵 Registrar pago</button>' : ''}<button type="button" class="btn btn-sec" id="cxv-x">Cerrar</button></div>`, 680);
   r.querySelector('#cxv-x').onclick = cerrarModal;
+  pintarHistorial(r);
   engancharPagos(r, c.pagos || [], () => DEMO ? pintarAdmProveedores() : refrescarAdmin());
   if (r.querySelector('#cxv-pagar')) r.querySelector('#cxv-pagar').onclick = () => pagarCxp(c);
   if (r.querySelector('#cxv-ed')) r.querySelector('#cxv-ed').onclick = () => editarCxp(c);
