@@ -4126,7 +4126,7 @@ async function revisarSesionPerdida() {
 
 /* ---------- VERSIÓN REAL: leer y guardar en la base de datos ---------- */
 // 08/12/2026: las consultas (solo LEER) se reintentan solas si el servidor tarda o se cae la señal; las que GUARDAN nunca se repiten solas.
-const RPC_LECTURA = /(_datos|_lista|_proveedores|_clientes|_productos|_rango|_resumen|_bloqueos|_agotarse|_semana|_por_dia|_permisos|_cierres|_gastos|_ranking|tasa_actual|tasa_fecha|_usuarios|_dinero_tienda|_plan_pagos|_entidades_basico|_partidas_balance|_para_caja|_salidas_turno|_hornear_lista|buscar_cliente|_identificar|_revisar|_presupuesto)$/;
+const RPC_LECTURA = /(_datos|_lista|_proveedores|_clientes|_productos|_rango|_resumen|_bloqueos|_agotarse|_semana|_por_dia|_permisos|_cierres|_gastos|_ranking|tasa_actual|tasa_fecha|_usuarios|_dinero_tienda|_plan_pagos|_entidades_basico|_partidas_balance|_para_caja|_salidas_turno|_hornear_lista|_partes|buscar_cliente|_identificar|_revisar|_presupuesto)$/;
 const errTemporal = m => /statement timeout|Failed to fetch|NetworkError|Load failed|network|fetch failed|timed? ?out|502|503|504|upstream/i.test(m || '');
 function mensajeAmigable(m, lectura) {
   if (/statement timeout/i.test(m)) return 'El servidor tardó demasiado en responder. Espera unos segundos y vuelve a intentar.';
@@ -5023,11 +5023,27 @@ function pintarAdmPanel() {
         const k = v.tienda_id + '|' + i.producto, x = m.get(k) || { producto: i.producto, tienda_id: v.tienda_id, cant: 0, venta_usd: 0, base_usd: 0, costo_usd: 0 };
         x.cant += i.cantidad; x.venta_usd += i.total; x.base_usd += i.total / 1.16; x.costo_usd += costoItem(i); m.set(k, x); })); PANEL.costos = [...m.values()]; }
     else rpc('pos_costo_productos', { p_tienda: null, p_desde: desde, p_hasta: hasta }).then(r => { if (PANEL.ckey === ckey) { PANEL.costos = r.map(x => ({ ...x, cant: num(x.cant), venta_usd: num(x.venta_usd), base_usd: num(x.base_usd), costo_usd: num(x.costo_usd) })); if (A.tab === 'panel') pintarAdmPanel(); } })
-      .catch(e => { PANEL.costos = []; PANEL.costosError = e.message; }); }
+      .catch(e => { PANEL.costos = []; PANEL.costosError = e.message; });
+    // 13/12/2026 (Sara + mamá del dueño): la base, cada topping y cada sirope por separado (rpc pos_costo_partes)
+    PANEL.partes = null;
+    if (DEMO) PANEL.partes = (PANEL.costos || []).map(x => ({ ...x, tipo: 'base', nombre: x.producto }));
+    else rpc('pos_costo_partes', { p_tienda: null, p_desde: desde, p_hasta: hasta }).then(r => { if (PANEL.ckey === ckey) { PANEL.partes = r.map(x => ({ ...x, cant: num(x.cant), venta_usd: num(x.venta_usd), base_usd: num(x.base_usd), costo_usd: num(x.costo_usd) })); if (A.tab === 'panel') pintarAdmPanel(); } })
+      .catch(() => { PANEL.partes = []; }); }
   const cprod = (() => { if (!PANEL.costos) return null; const m = new Map();
     PANEL.costos.filter(x => !tid || x.tienda_id === tid).forEach(x => { const y = m.get(x.producto) || { producto: x.producto, cant: 0, venta: 0, base: 0, costo: 0 };
       y.cant += x.cant; y.venta += x.venta_usd; y.base += x.base_usd; y.costo += x.costo_usd; m.set(x.producto, y); });
     return [...m.values()].map(y => ({ ...y, pct: y.base > 0 ? y.costo * 100 / y.base : null })).sort((a, b) => b.venta - a.venta); })();
+  const cpartes = (() => { if (!PANEL.partes) return null; const m = new Map();
+    PANEL.partes.filter(x => !tid || x.tienda_id === tid).forEach(x => { const k = x.tipo + '|' + x.nombre, y = m.get(k) || { tipo: x.tipo, nombre: x.nombre, cant: 0, venta: 0, base: 0, costo: 0 };
+      y.cant += x.cant; y.venta += x.venta_usd; y.base += x.base_usd; y.costo += x.costo_usd; m.set(k, y); });
+    return [...m.values()].filter(y => y.cant > 0).map(y => ({ ...y, pct: y.base > 0.004 ? y.costo * 100 / y.base : null })).sort((a, b) => b.venta - a.venta); })();
+  const PARTE_TIT = { base: '🍦 Bases (el producto sin lo que se le pone)', topping: '🍪 Toppings', sirope: '🍫 Siropes', sabor: '🎨 Sabores (Frozzie, malteada)', otro: 'Otras opciones' };
+  const tablaPartes = tipo => { const xs = (cpartes || []).filter(y => y.tipo === tipo); if (!xs.length) return '';
+    const b = xs.reduce((a, y) => a + y.base, 0), c = xs.reduce((a, y) => a + y.costo, 0);
+    return `<h4 style="margin:14px 0 4px">${PARTE_TIT[tipo]}</h4><table class="tabla-simple num"><thead><tr><th>${tipo === 'base' ? 'Producto' : 'Nombre'}</th><th class="der">Veces</th><th class="der">Venta sin IVA</th><th class="der">Costo materia prima</th><th class="der">Costo por vez</th><th class="der">% costo MP</th><th class="der">Margen</th></tr></thead><tbody>
+      ${xs.map(y => `<tr><td>${esc(y.nombre)}</td><td class="der">${fmtCant(y.cant)}</td><td class="der">${usd(y.base)}</td><td class="der">${usd(y.costo)}</td><td class="der">${y.cant ? usd(y.costo / y.cant) : '—'}</td>
+        <td class="der">${y.pct == null ? '<span class="ayuda">sin precio</span>' : `<span class="badge ${colMP(y.pct)}">${fmt.format(r2(y.pct))} %</span>`}</td><td class="der">${y.pct == null ? '—' : fmt.format(r2(100 - y.pct)) + ' %'}</td></tr>`).join('')}
+      <tr class="total"><td><b>Total</b></td><td></td><td class="der"><b>${usd(b)}</b></td><td class="der"><b>${usd(c)}</b></td><td></td><td class="der"><b>${b > 0 ? fmt.format(r2(c * 100 / b)) + ' %' : '—'}</b></td><td></td></tr></tbody></table>`; };
   const pctMP = base > 0 ? costo * 100 / base : null, colMP = p => p == null ? '' : ({ verde: 'ok', naranja: 'abierta', rojo: 'mal' })[colorMP(p)];
   cont.innerHTML = `
     <div class="adm-barra"><p>${DEMO ? 'Datos de ejemplo del demo: 3 semanas de ventas del Sambil, más lo que vendas tú.' : 'Resumen de ventas, costos y caja. Elige el período y la tienda.'}</p><span class="espacio"></span>
@@ -5064,12 +5080,17 @@ function pintarAdmPanel() {
       ${cprod.map(y => `<tr><td>${esc(y.producto)}</td><td class="der">${fmtCant(y.cant)}</td><td class="der">${usd(y.base)}</td><td class="der">${usd(y.costo)}</td><td class="der">${y.cant ? usd(y.costo / y.cant) : '—'}</td>
         <td class="der">${y.pct == null ? '—' : `<span class="badge ${colMP(y.pct)}">${fmt.format(r2(y.pct))} %</span>`}</td><td class="der">${y.pct == null ? '—' : fmt.format(r2(100 - y.pct)) + ' %'}</td></tr>`).join('') || '<tr><td colspan="7" class="vacio">No hay ventas en el período.</td></tr>'}
       ${cprod.length ? (() => { const b = cprod.reduce((a, y) => a + y.base, 0), c = cprod.reduce((a, y) => a + y.costo, 0); return `<tr class="total"><td><b>Total</b></td><td></td><td class="der"><b>${usd(b)}</b></td><td class="der"><b>${usd(c)}</b></td><td></td><td class="der"><b>${b > 0 ? fmt.format(r2(c * 100 / b)) + ' %' : '—'}</b></td><td class="der"><b>${b > 0 ? fmt.format(r2(100 - c * 100 / b)) + ' %' : '—'}</b></td></tr>`; })() : ''}
-      </tbody></table><p class="ayuda"><b>% costo MP + Margen = 100 %</b> (en Recetas y costos sale el margen). Aquí el costo es lo que de verdad descontó el inventario en cada venta —incluye los toppings y siropes que van incluidos en el precio—, por eso suele dar más que la receta sola. Si un producto sale muy alto o muy bajo, revisa su receta o el costo de sus insumos.</p>`}</section>`;
+      </tbody></table><p class="ayuda"><b>% costo MP + Margen = 100 %</b> (en Recetas y costos sale el margen). Aquí el costo es lo que de verdad descontó el inventario en cada venta —incluye los toppings y siropes que van incluidos en el precio—, por eso suele dar más que la receta sola. Si un producto sale muy alto o muy bajo, revisa su receta o el costo de sus insumos.</p>`}</section>
+    ${`<section class="graf"><h4>La base, los toppings y los siropes por separado <small>${tid ? esc(tiendaNombre(tid) || '') : 'todas las tiendas'} · ${fechaCorta(desde)} al ${fechaCorta(hasta)}</small></h4>
+      ${cpartes == null ? '<p class="vacio">Calculando…</p>' : !cpartes.length ? '<p class="vacio">No hay ventas en el período.</p>' : `<div class="adm-barra" style="margin:0 0 6px"><p class="ayuda" style="margin:0">Cada topping y sirope que va incluido vale su precio en esa tienda (hoy $0,50; "Sin topping" $0) y la base se queda con el resto del precio. Los extras valen lo que se cobró. El costo es lo que de verdad descontó el inventario, repartido según la receta de cada parte.</p><span class="espacio"></span><button class="btn btn-sec" id="pn-partes-copiar">Copiar para Excel</button></div>
+      ${['base', 'topping', 'sirope', 'sabor', 'otro'].map(tablaPartes).join('')}`}</section>`}`;
   $('pn-periodo').onchange = e => { PANEL.periodo = e.target.value; if (PANEL.periodo === 'otro' && !PANEL.desde) { PANEL.desde = desde; PANEL.hasta = hasta; } pintarAdmPanel(); };
   if ($('pn-desde')) { $('pn-desde').onchange = e => { if (e.target.value) { PANEL.desde = e.target.value; pintarAdmPanel(); } };
     $('pn-hasta').onchange = e => { if (e.target.value) { PANEL.hasta = e.target.value; pintarAdmPanel(); } }; }
   if ($('pn-cmp-copiar')) $('pn-cmp-copiar').onclick = () => copiarTexto(tsv(['Producto', 'Unidades', 'Venta sin IVA $', 'Costo materia prima $', 'Costo por unidad $', '% costo MP', 'Margen %'],
     cprod.map(y => [y.producto, y.cant, numXls(y.base), numXls(y.costo), numXls(y.cant ? y.costo / y.cant : 0), y.pct == null ? '' : numXls(y.pct), y.pct == null ? '' : numXls(100 - y.pct)])));
+  if ($('pn-partes-copiar')) $('pn-partes-copiar').onclick = () => copiarTexto(tsv(['Tipo', 'Nombre', 'Veces', 'Venta sin IVA $', 'Costo materia prima $', 'Costo por vez $', '% costo MP', 'Margen %'],
+    cpartes.map(y => [PARTE_TIT[y.tipo].replace(/^\S+\s/, ''), y.nombre, y.cant, numXls(y.base), numXls(y.costo), numXls(y.cant ? y.costo / y.cant : 0), y.pct == null ? '' : numXls(y.pct), y.pct == null ? '' : numXls(100 - y.pct)])));
   $('pn-tienda').onchange = e => { PANEL.tienda = Number(e.target.value); pintarAdmPanel(); };
 }
 
