@@ -3596,6 +3596,111 @@ function calcUtilidades(t, pago, tasa, cfg = NOMD.config) {
 }
 const liqMon = (S0, n) => S0.mon === 'Bs' ? 'Bs. ' + fmt.format(n) : usd(n);
 
+
+// ---- Vacaciones (14/12/2026, Katherine): PLANILLA DE VACACIÓN INDIVIDUAL igual a su formato (sueldo de ley) +
+// cálculo con el salario COMPLETO devengado el mes anterior a la salida (recibo complementario, interno).
+const diaSem = f => new Date(f + 'T12:00:00Z').getUTCDay(), fechaDMA = f => f ? f.split('-').reverse().join('/') : '—';
+function calcVacaciones(t, o, cfg = NOMD.config) {
+  const anio = Number(o.anio) || Number(o.salida.slice(0, 4)), n = Math.max(1, anio - Number(t.fecha_ingreso.slice(0, 4)));
+  const adicVac = Math.min(n - 1, 15), adicBono = Math.min(15 + n - 1, 30) - 15;
+  const fer = Math.max(0, Math.round(Number(o.feriados) || 0)), habiles = 15 + adicVac + fer;
+  let f = o.salida, h = 0, sab = 0, dom = 0, cal = 0;
+  while (h < habiles && cal < 400) { const d = diaSem(f); if (d === 6) sab++; else if (d === 0) dom++; else h++; cal++; f = sumarDias(f, 1); }
+  while ([0, 6].includes(diaSem(f))) { if (diaSem(f) === 6) sab++; else dom++; cal++; f = sumarDias(f, 1); }
+  const tasa = Number(o.tasa) || 0, diario = Number(cfg.sueldo_minimo_bs || 0) / 30;
+  const filas = [['Vacaciones', 15], ['Días adicionales vacaciones', adicVac], ['Bono vacacional', 15], ['Días adicionales bono vacacional', adicBono],
+    ['Días de descanso sábado', sab], ['Días de descanso domingo', dom], ['Días feriados', fer]].map(([c, d]) => ({ c, d, bs: r2(d * diario) }));
+  const sumaBs = r2(filas.reduce((a, x) => a + x.bs, 0)), ticketBs = r2(Number(cfg.cestaticket_usd || 0) * tasa / 30 * cal);
+  const faov = o.faov != null && o.faov !== '' ? r2(Number(o.faov)) : r2(sumaBs * Number(cfg.faov_pct || 1) / 100);
+  const asigBs = r2(sumaBs + ticketBs), netoBs = r2(asigBs - faov), netoUsd = tasa > 0 ? r2(netoBs / tasa) : 0;
+  // Con el salario completo: mismos días × (salario del mes anterior ÷ 30). El salario completo ya trae el cestaticket.
+  const completo = Number(o.completo) || 0, diarioC = completo / 30;
+  const filasC = filas.map(x => ({ c: x.c, d: x.d, usd: r2(x.d * diarioC) })), totalC = r2(filasC.reduce((a, x) => a + x.usd, 0));
+  const bonif = r2(Math.max(totalC - netoUsd, 0));
+  return { anio, n, adicVac, adicBono, fer, sab, dom, cal, regreso: f, diario, tasa, filas, sumaBs, ticketBs, faov, asigBs, netoBs, netoUsd, completo, diarioC, filasC, totalC, bonif };
+}
+const VAC_CSS = '<style>.planilla td,.planilla th{border:1px solid #777;padding:3px 5px}.planilla th{background:#fbe3da;text-align:center}.planilla .c{text-align:center}</style>';
+function vacCabecera(t, o, v, titulo, ent) {
+  const nombre = [t.apellidos, t.nombres].filter(Boolean).join(', ').toUpperCase() || nomNombre(t).toUpperCase(), b = n => fmt.format(n || 0);
+  return `<table class="planilla"><tr><td colspan="3" class="c"><b>${titulo}</b></td><td><b>FECHA:</b> ${fechaDMA(o.fecha || o.salida)}</td></tr>
+    <tr><td colspan="2"><b>ENTIDAD DE TRABAJO:</b> ${esc((ent.nombre || NEGOCIO_NOMBRE).toUpperCase())}</td><td colspan="2"><b>RIF:</b> ${esc(ent.rif || '—')}</td></tr>
+    <tr><td colspan="2"><b>COLABORADOR:</b> ${esc(nombre)}</td><td colspan="2"><b>CÉDULA:</b> ${esc(t.cedula || '')}</td></tr>
+    <tr><td colspan="2"><b>CARGO:</b> ${esc((t.cargo || '').toUpperCase())}</td><td colspan="2"><b>SALARIO MENSUAL:</b> ${titulo.includes('COMPLEMENT') ? '$' + b(v.completo) : 'Bs. ' + b(NOMD.config.sueldo_minimo_bs)}</td></tr>
+    <tr><td colspan="2"><b>PERÍODO:</b> ${v.anio}</td><td colspan="2"><b>SALARIO BÁSICO DIARIO:</b> ${titulo.includes('COMPLEMENT') ? '$' + b(v.diarioC) : 'Bs. ' + b(v.diario)}</td></tr>
+    <tr><td><b>FECHA DE INGRESO:</b> ${fechaDMA(t.fecha_ingreso)}</td><td><b>SALIDA:</b> ${fechaDMA(o.salida)} · <b>REGRESO:</b> ${fechaDMA(v.regreso)}</td><td colspan="2"><b>CORRESPONDIENTE AL AÑO:</b> ${v.anio}</td></tr></table>`;
+}
+const vacFirmas = `<table class="planilla" style="margin-top:8px"><tr><th>ELABORADO</th><th>REVISADO</th><th>FIRMA DEL COLABORADOR</th></tr><tr><td style="height:46px"></td><td></td><td></td></tr></table>`;
+function planillaVacacionesHTML(t, o, v, ent) {
+  const b = n => fmt.format(n || 0), total = v.netoBs, ent2 = Math.floor(total), cent = String(Math.round((total - ent2) * 100)).padStart(2, '0');
+  return `<div class="recibo">${VAC_CSS}${vacCabecera(t, o, v, 'PLANILLA DE VACACIÓN INDIVIDUAL', ent)}
+    <table class="planilla" style="margin-top:-1px"><tr><th>CONCEPTO</th><th>CANTIDAD</th><th>ASIGNACIONES</th><th>DEDUCCIONES</th></tr>
+      ${v.filas.map(x => `<tr><td>${x.c}</td><td class="c">${fmtCant(x.d)}</td><td class="c">${b(x.bs)}</td><td></td></tr>`).join('')}
+      <tr><td>Cesta ticket socialista</td><td class="c">${v.cal}</td><td class="c">${b(v.ticketBs)}</td><td></td></tr>
+      <tr><td>Ret. Ley de Vivienda y Hábitat</td><td></td><td></td><td class="c">${b(v.faov)}</td></tr>
+      <tr><td></td><td class="der"><b>TOTALES……</b></td><td class="c"><b>Bs. ${b(v.asigBs)}</b></td><td class="c"><b>${b(v.faov)}</b></td></tr>
+      <tr><td></td><td class="der"><b>NETO A PAGAR……</b></td><td class="c"><b>Bs. ${b(v.netoBs)}</b></td><td></td></tr>
+      <tr><td colspan="4" style="padding:8px">Certifico haber recibido la cantidad de ${esc(letrasNum(ent2).toUpperCase())} CON ${cent}/100 (Bs. ${b(v.netoBs)}) de acuerdo con el detalle anterior y firmo en señal de conformidad.</td></tr></table>
+    ${vacFirmas}</div>`;
+}
+function vacComplementoHTML(t, o, v, ent) {
+  const b = n => fmt.format(n || 0);
+  return `<div class="recibo">${VAC_CSS}${vacCabecera(t, o, v, 'VACACIONES CON SALARIO COMPLETO · BONIFICACIÓN COMPLEMENTARIA (USO INTERNO)', ent)}
+    <table class="planilla" style="margin-top:-1px"><tr><th>CONCEPTO</th><th>CANTIDAD</th><th>MONTO $</th><th>MONTO Bs.</th></tr>
+      ${v.filasC.map(x => `<tr><td>${x.c}</td><td class="c">${fmtCant(x.d)}</td><td class="c">${b(x.usd)}</td><td class="c">${b(x.usd * v.tasa)}</td></tr>`).join('')}
+      <tr><td></td><td class="der"><b>Vacaciones con salario completo</b></td><td class="c"><b>$${b(v.totalC)}</b></td><td class="c"><b>${b(v.totalC * v.tasa)}</b></td></tr>
+      <tr><td></td><td class="der">Menos lo pagado en la planilla de ley (neto)</td><td class="c">−$${b(v.netoUsd)}</td><td class="c">−${b(v.netoBs)}</td></tr>
+      <tr><td></td><td class="der"><b>BONIFICACIÓN COMPLEMENTARIA A PAGAR</b></td><td class="c"><b>$${b(v.bonif)}</b></td><td class="c"><b>${b(v.bonif * v.tasa)}</b></td></tr>
+      <tr><td colspan="4" class="nota" style="padding:6px">Salario completo = lo devengado el mes anterior a la salida ($${b(v.completo)}), ÷ 30 = $${b(v.diarioC)} diario, por los mismos días de la planilla. Ya incluye el cestaticket. Tasa BCV ${b(v.tasa)}. Documento interno para el expediente.</td></tr></table>
+    ${vacFirmas}</div>`;
+}
+async function abrirVacaciones(t, ent) {
+  const hoy = hoyVE(), V = { salida: hoy, anio: Number(hoy.slice(0, 4)), feriados: 0, tasa: NOMD.tasa || 0, fecha: hoy, completo: Number(t.paquete_mensual_usd || 0), faov: '', nota: '' };
+  const r = abrirModal(`<div class="modal-cab"><h3 class="titulo">🏖️ Vacaciones · ${esc(nomNombre(t))}</h3><p>Ingreso ${fechaLarga(t.fecha_ingreso)}</p></div><div class="modal-cuerpo">
+    <div class="dos-campos"><label class="campo"><span>Fecha de salida *</span><input id="vc-sal" type="date" class="txt" value="${V.salida}"></label>
+      <label class="campo"><span>Correspondiente al año</span><input id="vc-anio" class="txt num" value="${V.anio}"></label></div>
+    <div class="dos-campos"><label class="campo"><span>Días feriados dentro de las vacaciones</span><input id="vc-fer" class="txt num" value="0"></label>
+      <label class="campo"><span>Tasa BCV (para el cestaticket)</span><input id="vc-tasa" class="txt num" value="${fmt.format(V.tasa)}"></label></div>
+    <div class="dos-campos"><label class="campo"><span>Fecha de la planilla</span><input id="vc-fecha" type="date" class="txt" value="${V.fecha}"></label>
+      <label class="campo"><span>Ret. Vivienda y Hábitat (Bs.; vacío = 1 %)</span><input id="vc-faov" class="txt num" placeholder="automático"></label></div>
+    <label class="campo"><span>Salario completo del mes anterior a la salida ($)</span><input id="vc-comp" class="txt num" value="${fmt.format(V.completo)}"></label>
+    <p class="ayuda" id="vc-nota"></p><div id="vc-res"></div></div>
+    <div class="modal-pie"><button class="btn btn-sec" id="vc-x">Cerrar</button><span class="espacio"></span>
+      <button class="btn btn-sec" id="vc-comp-imp">📁 Con salario completo (interno)</button><button class="btn btn-sec" id="vc-dos">Los dos</button><button class="btn btn-primario" id="vc-ley">🧾 Planilla de vacaciones (ley)</button></div>`, 720);
+  const q = s => r.querySelector(s), b = n => fmt.format(n || 0);
+  const pintar = () => { const v = calcVacaciones(t, V);
+    q('#vc-res').innerHTML = `<table class="tabla-simple num"><thead><tr><th>Concepto</th><th class="der">Días</th><th class="der">Ley Bs.</th><th class="der">Completo $</th></tr></thead><tbody>
+      ${v.filas.map((x, i) => `<tr><td>${x.c}</td><td class="der">${fmtCant(x.d)}</td><td class="der">${b(x.bs)}</td><td class="der">${b(v.filasC[i].usd)}</td></tr>`).join('')}
+      <tr><td>Cesta ticket socialista</td><td class="der">${v.cal}</td><td class="der">${b(v.ticketBs)}</td><td class="der ayuda">incluido</td></tr>
+      <tr><td>Ret. Vivienda y Hábitat</td><td></td><td class="der">−${b(v.faov)}</td><td></td></tr>
+      <tr class="total"><td><b>Neto planilla de ley</b></td><td></td><td class="der"><b>Bs. ${b(v.netoBs)}</b></td><td class="der">= $${b(v.netoUsd)}</td></tr>
+      <tr><td>Vacaciones con salario completo</td><td></td><td></td><td class="der">$${b(v.totalC)}</td></tr>
+      <tr class="total"><td><b>Bonificación complementaria</b> (completo − ley)</td><td></td><td class="der">Bs. ${b(v.bonif * v.tasa)}</td><td class="der"><b>$${b(v.bonif)}</b></td></tr></tbody></table>
+      <p class="ayuda">Regresa el <b>${fechaLarga(v.regreso)}</b> · ${v.cal} días calendario (${15 + v.adicVac + v.fer} hábiles, ${v.sab} sábados, ${v.dom} domingos) · ${v.n} año${v.n === 1 ? '' : 's'} de servicio en ${v.anio}.</p>`;
+    return v; };
+  const cargarComp = async () => { if (DEMO) { q('#vc-nota').textContent = 'En el demo el salario completo es el paquete mensual.'; return; }
+    const ini = sumarDias(V.salida.slice(0, 8) + '01', -1).slice(0, 8) + '01', fin = sumarDias(V.salida.slice(0, 8) + '01', -1);
+    try { const d = await rpc('pos_nom_devengado', { p_trabajador: t.id, p_desde: ini, p_hasta: fin }), ps = d.periodos || [];
+      const dias = ps.reduce((a, p) => a + diasEntre(p.desde, p.hasta), 0);
+      if (ps.length && dias >= 25) { V.completo = r2(Number(d.total_usd)); q('#vc-comp').value = fmt.format(V.completo);
+        q('#vc-nota').textContent = `Salario completo = lo devengado en ${ps.length} nómina${ps.length === 1 ? '' : 's'} de ${fechaCorta(ini)} a ${fechaCorta(fin)}: $${b(V.completo)}. Lo puedes cambiar.`; }
+      else q('#vc-nota').textContent = `En el sistema solo hay ${ps.length} nómina${ps.length === 1 ? '' : 's'} (${dias} días, $${b(d.total_usd)}) de ${fechaCorta(ini)} a ${fechaCorta(fin)}: se dejó su paquete mensual ($${b(t.paquete_mensual_usd)}). Escribe el salario completo real si lo tienes.`;
+    } catch (e) { q('#vc-nota').textContent = 'No se pudo buscar la nómina del mes anterior: ' + e.message; }
+    pintar(); };
+  const tasaDe = async () => { if (DEMO) return; try { const x0 = await rpc('pos_tasa_fecha', { p_fecha: V.salida }), x = Array.isArray(x0) ? x0[0] : x0; const n = Number(x?.tasa ?? x); if (n > 0) { V.tasa = n; q('#vc-tasa').value = fmt.format(n); } } catch (e) {} pintar(); };
+  q('#vc-sal').onchange = e => { if (!e.target.value) return; V.salida = e.target.value; V.fecha = e.target.value; q('#vc-fecha').value = V.fecha; V.anio = Number(V.salida.slice(0, 4)); q('#vc-anio').value = V.anio; cargarComp(); tasaDe(); };
+  q('#vc-anio').onchange = e => { V.anio = parseInt(e.target.value, 10) || V.anio; pintar(); };
+  q('#vc-fer').onchange = e => { V.feriados = leerNum(e.target.value) || 0; pintar(); };
+  q('#vc-tasa').onchange = e => { V.tasa = leerNum(e.target.value) || 0; pintar(); };
+  q('#vc-fecha').onchange = e => { V.fecha = e.target.value || V.salida; };
+  q('#vc-faov').onchange = e => { V.faov = e.target.value.trim() === '' ? '' : leerNum(e.target.value); pintar(); };
+  q('#vc-comp').onchange = e => { V.completo = leerNum(e.target.value) || 0; pintar(); };
+  q('#vc-x').onclick = cerrarModal;
+  const imp = (ley, comp) => { const v = pintar(); if (!(v.tasa > 0)) return toast('Escribe la tasa BCV', true);
+    const partes = []; if (ley) partes.push(planillaVacacionesHTML(t, V, v, ent)); if (comp) partes.push(vacComplementoHTML(t, V, v, ent));
+    nomImprimir(partes, 'Vacaciones ' + v.anio + ' ' + nomNombre(t)); };
+  q('#vc-ley').onclick = () => imp(true, false); q('#vc-comp-imp').onclick = () => imp(false, true); q('#vc-dos').onclick = () => imp(true, true);
+  pintar(); cargarComp(); tasaDe();
+}
 function pintarLiquidaciones(c) {
   const cfg = NOMD.config, hoy = hoyVE(); LIQ.corte = LIQ.corte || hoy; LIQ.anio = LIQ.anio || Number(hoy.slice(0, 4));
   const ts = NOMD.trabajadores.filter(t => t.activo || t.fecha_egreso).sort((a, b) => nomNombre(a).localeCompare(nomNombre(b)));
@@ -3665,7 +3770,7 @@ function pintarLiquidaciones(c) {
         <tr><td>Bono vacacional (15 + 1 por año, máx. 30)</td><td class="der">${x.diasBono} días</td><td class="der">${M(x.diasBono * x.diario)}</td></tr>
         <tr class="total"><td>Total vacaciones</td><td></td><td class="der">${M(x.vacCompletas.monto)}</td></tr></tbody></table>
         <p class="ayuda">Le corresponden al cumplir cada año de servicio (próximo aniversario: ${fechaLarga(sumarDias(t.fecha_ingreso.replace(/^\d{4}/, String(Number(t.fecha_ingreso.slice(0, 4)) + x.anios + 1)), 0))}).</p>
-        <button class="btn btn-sec" id="lq-vac">Imprimir recibo de vacaciones</button></section>
+        <button class="btn btn-sec" id="lq-vac">🏖️ Planilla de vacaciones (ley y salario completo)</button></section>
       <section class="graf"><h4>Prestaciones sociales (art. 142)</h4><table class="tabla-simple num"><tbody>
         <tr><td>A. Garantía: 15 días por trimestre (${x.trimestres} trimestres)</td><td class="der">${x.diasA} días</td><td></td></tr>
         <tr><td>B. Días adicionales: 2 por año después del primero</td><td class="der">${x.diasB} días</td><td></td></tr>
@@ -3702,12 +3807,7 @@ function pintarLiquidaciones(c) {
     <h3>Conceptos</h3><table><tr><th>Concepto</th><th class="der">Días</th><th class="der">Monto</th></tr>${x.conceptos.map(([n, d, m]) => `<tr><td>${esc(n)}</td><td class="der">${d === '' ? '' : fmtCant(d)}</td><td class="der">${M(m)}</td></tr>`).join('')}
       <tr class="tot"><td>Total asignaciones</td><td></td><td class="der">${M(x.asignaciones)}</td></tr>${x.anticipos ? `<tr><td>Menos anticipos</td><td></td><td class="der">−${M(x.anticipos)}</td></tr>` : ''}
       <tr class="tot"><td>NETO A PAGAR</td><td></td><td class="der">${M(x.neto)}</td></tr></table>${firmas}</div>`], 'Liquidación ' + nomNombre(t));
-  k.querySelector('#lq-vac').onclick = () => nomImprimir([`<div class="recibo">${cab('RECIBO DE VACACIONES')}
-    <table><tr><th>Concepto</th><th class="der">Días</th><th class="der">Monto</th></tr>
-      <tr><td>Vacaciones: días de disfrute (art. 190)</td><td class="der">${x.diasVac}</td><td class="der">${M(x.diasVac * x.diario)}</td></tr>
-      <tr><td>Bono vacacional (art. 192)</td><td class="der">${x.diasBono}</td><td class="der">${M(x.diasBono * x.diario)}</td></tr>
-      <tr class="tot"><td>Total</td><td></td><td class="der">${M(x.vacCompletas.monto)}</td></tr></table>
-    <p>Período de disfrute: del ____/____/______ al ____/____/______ · Reincorporación: ____/____/______</p>${firmas}</div>`], 'Vacaciones ' + nomNombre(t));
+  k.querySelector('#lq-vac').onclick = () => abrirVacaciones(t, ent);
   k.querySelector('#lq-cons').onclick = () => constanciaTrabajo(t, ent);
 }
 
