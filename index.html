@@ -8600,6 +8600,8 @@ async function despuesDeEntrar() {
   await identificarCaja();
   $('btn-admin').classList.toggle('oculto', !tieneAdmin());
   S.tiendas = await api.tiendas();
+  // 15/12/2026: un usuario que solo tiene sedes sin caja (La Fábrica) entra con ellas a Administración
+  if (!S.tiendas.length && esRolSinCaja()) { S.tiendasSinCaja = null; S.tiendas = (await cargarTiendasSinCaja()).slice(); }
   if (!S.tiendas.length) return errorLogin('Tu usuario no tiene tiendas asignadas.');
   const sel = $('selector-tienda');
   sel.innerHTML = S.tiendas.map(t => `<option value="${t.id}">${esc(t.nombre)}</option>`).join('');
