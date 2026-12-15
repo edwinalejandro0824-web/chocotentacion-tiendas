@@ -5949,16 +5949,17 @@ function pintarProduccion(ic, t, optsIns) {
   const grupo = (et, t2) => { const xs = conReceta.filter(i => etapaDe(i) === et);
     return xs.length ? `<optgroup label="${t2}">${xs.map(i => `<option value="${i.id}" ${INV.prodSel === i.id ? 'selected' : ''}>${esc(i.nombre)}</option>`).join('')}</optgroup>` : ''; };
   const hechosHoy = DX.movs.filter(m => m.tienda_id === t && m.tipo === 'produccion' && diaVE(m.fecha) === hoy);
+  const esSede = (S.tiendasSinCaja || []).some(x => x.id === t);   // La Fábrica: sin ayudas de galletas ni "Diluir chocolate" (15/12/2026)
   ic.innerHTML = `<form id="f-prod" class="form-caja"><h4>Registrar producción</h4>
-      <p class="ayuda"><b>Galletas:</b> 1) hacer bolitas: baja la materia prima (harina, chispas…) y suben las bolitas congeladas; 2) hornear: bajan bolitas y suben galletas horneadas.<br>
-      <b>Chocolate:</b> para registrar el aceite que le echan al diluirlo, usa el cuadro "🍫 Diluir chocolate" de abajo.</p>
+      ${esSede ? `<p class="ayuda">Escoge lo que fabricaste y cuánto salió: baja la materia prima según su receta y sube el producto terminado. Las recetas se cargan abajo, en "Recetas de producción".</p>` : `<p class="ayuda"><b>Galletas:</b> 1) hacer bolitas: baja la materia prima (harina, chispas…) y suben las bolitas congeladas; 2) hornear: bajan bolitas y suben galletas horneadas.<br>
+      <b>Chocolate:</b> para registrar el aceite que le echan al diluirlo, usa el cuadro "🍫 Diluir chocolate" de abajo.</p>`}
       <div id="pr-error" class="mensaje-error oculto"></div>
       <label class="campo"><span>¿Qué hiciste? *</span><select id="pr-sal" class="sel"><option value="">Elige…</option>${grupo('en_proceso', 'Preparaciones (masa de galletas que queda congelada…)')}${grupo('terminado', 'Productos listos (hornear galletas, diluir chocolate…)')}</select></label>
       <div class="dos-campos"><label class="campo"><span>¿Cuánto salió? *</span><input id="pr-cant" class="txt num" inputmode="decimal" placeholder="Ej. 40"></label>
         <label class="campo"><span>Nota</span><input id="pr-nota" class="txt" placeholder="Opcional"></label></div>
       <div id="pr-prev"></div>
       <button class="btn btn-primario">Registrar</button></form>
-    <form id="f-dil" class="form-caja"><h4>🍫 Diluir chocolate</h4>
+    <form id="f-dil" class="form-caja ${esSede ? 'oculto' : ''}"><h4>🍫 Diluir chocolate</h4>
       <p class="ayuda">Escribe cuánto aceite le echaste al chocolate. Baja ese aceite y el "Chocolate para diluir" sube en lo mismo (ej.: 1 kg de chocolate + 200 g de aceite = 1,2 kg). Las ventas lo siguen descontando solas.</p>
       <div id="dl-error" class="mensaje-error oculto"></div>
       <div class="dos-campos"><label class="campo"><span>Aceite que le echaste (g) *</span><input id="dl-ac" class="txt num" inputmode="decimal" placeholder="Ej. 200"></label>
