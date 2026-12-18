@@ -728,7 +728,7 @@ const api = {
       try {
         renovando = renovando || sb.auth.refreshSession().finally(() => setTimeout(() => { renovando = null; }, 2000));
         const { data } = await renovando;
-        const tok = data?.session?.access_token; if (!tok) return r;
+        const tok = data?.session?.access_token; if (!tok) { revisarSesionPerdida(true); return r; }
         const h = new Headers(init.headers || {}); h.set('Authorization', 'Bearer ' + tok);
         return await fetch(url, { ...init, headers: h, __repetido: true });
       } catch (e) { return r; }
@@ -781,7 +781,9 @@ const api = {
     await sb.auth.refreshSession();
     await this.registrarDispositivo();
   },
-  async salir() { if (!DEMO) { window.__saliendo = true; await sb.auth.signOut(); } },
+  // 18/12/2026: 'local' = cierra SOLO este equipo. Antes cerraba el usuario en TODOS los equipos: si en la tablet le daban Salir,
+  // a los minutos la caja con el mismo usuario se quedaba sin sesión (Express, 17/12: 'cliente nuevo' y no dejaba facturar).
+  async salir() { if (!DEMO) { window.__saliendo = true; await sb.auth.signOut({ scope: 'local' }); } },
   async perfil() {
     if (DEMO) return perfilDemo();
     const { data: u } = await sb.auth.getUser();
@@ -1265,7 +1267,7 @@ async function buscarClientePorCedula() {
     }
     pintarEstadoCliente(cli);
     revisarCobrar();
-  } catch (e) { pintarEstadoCliente(null, 'vacio'); }
+  } catch (e) { ultimaBuscada = null; const el = $('cli-estado'); el.className = 'cli-estado'; el.textContent = '⚠️ No se pudo buscar (revisa la conexión)'; }
 }
 function limpiarCliente() {
   for (const id of ['cli-cedula', 'cli-nombre', 'cli-apellido', 'cli-telefono', 'cli-zona']) $(id).value = '';
@@ -4265,9 +4267,9 @@ const DX = { sec: 1, salidas: [], anulaciones: [], insumos: [], recetas: {}, mov
              usuarios: [], usuarioActual: null, base: false, historia: false };
 const nid = () => DX.sec++;
 
-async function revisarSesionPerdida() {
+async function revisarSesionPerdida(seguro) {
   if (DEMO || window.__saliendo || document.getElementById('sesion-perdida')) return;
-  try { const { data } = await sb.auth.getSession(); if (data?.session) return; } catch (e) {}
+  if (!seguro) try { const { data } = await sb.auth.getSession(); if (data?.session && data.session.expires_at * 1000 > Date.now()) return; } catch (e) {}
   const d = document.createElement('div'); d.id = 'sesion-perdida';
   d.style.cssText = 'position:fixed;inset:0;background:rgba(30,15,10,.75);z-index:99999;display:flex;align-items:center;justify-content:center;padding:20px';
   d.innerHTML = `<div style="background:#fff;border-radius:16px;max-width:460px;padding:24px;text-align:center;font-family:inherit">
