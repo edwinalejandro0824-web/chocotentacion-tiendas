@@ -421,6 +421,27 @@
   .adm-cab > div{min-width:0;flex:1}
   .adm-contenido{overflow-x:hidden}
   /* 25/11/2026 (Gladys en el teléfono): en pantallas angostas se desplaza la PÁGINA entera, no solo el cuadrito de abajo (la barra y las pestañas se comían casi toda la pantalla) */
+  /* Celular (18/12/2026, dueño: "que se vea todo bien desde un celular") */
+  @media (max-width:760px){
+    .adm-cab{flex-wrap:wrap;gap:6px 10px;padding:10px 14px 0;align-items:center}
+    .adm-cab>div:first-child{flex:1 1 100%;order:1}
+    .adm-cab>.btn{order:0;margin:0 0 0 auto;padding:6px 12px;font-size:13px}
+    .adm-cab h2{font-size:17px;margin:0 0 6px;display:flex;flex-wrap:wrap;align-items:center;gap:4px 6px}
+    .adm-cab h2 select{font-size:15px;padding:4px 8px;height:auto;max-width:100%}
+    .adm-tabs .adm-tab{padding:8px 10px;font-size:14px}
+    .adm-contenido{padding:12px 14px 90px}
+    .adm-barra{flex-wrap:wrap}
+    .adm-barra>p,.adm-barra>.ayuda{flex:1 1 100%;margin:0}
+    .adm-barra .espacio{display:none}
+    .adm-barra .txt,.adm-barra .sel{max-width:100%!important;flex:1 1 140px;min-width:0}
+    form.form-caja,.form-caja{grid-template-columns:minmax(0,1fr);max-width:100%}
+    .sel,.txt,select,input,textarea{max-width:100%;min-width:0}
+    .dos-campos{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+    .chip-barra{white-space:normal}
+    .kpis{grid-template-columns:repeat(2,minmax(0,1fr))!important}
+    .rec-grid{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+    .adm-op{grid-template-columns:minmax(0,1fr) minmax(0,1fr)} .adm-op .o-nombre{grid-column:1/-1}
+  }
   @media (max-width:760px){.adm-contenido table.tabla-simple{display:block;overflow-x:auto;max-width:100%;-webkit-overflow-scrolling:touch} html,body{height:auto;min-height:100%;overflow-y:auto} #vista-app{height:auto;min-height:100vh;overflow:visible} .admin{min-height:auto} .adm-contenido{flex:none;overflow:visible;height:auto}}
   .rc-pie{display:flex;align-items:center;margin-top:8px}
   .dos-col{display:grid;grid-template-columns:1.4fr 1fr;gap:16px}
@@ -5375,7 +5396,7 @@ function pintarAdmInventario() {
       <table class="tabla-simple num"><thead><tr><th>Insumo</th><th class="der">Hay</th><th class="der">Mínimo</th><th>Estado</th><th class="der">Costo por unidad</th><th class="der">Valor</th><th></th></tr></thead><tbody>
       ${visibles.length ? '' : '<tr><td colspan="7" class="vacio">No hay insumos con ese filtro.</td></tr>'}
       ${visibles.map(i => { const s = stockDe(i, t), est = s <= 0 ? '<span class="badge mal">Agotado</span>' : s <= i.minimo ? '<span class="badge abierta">Por agotarse</span>' : '<span class="badge ok">Bien</span>';
-        return `<tr><td>${esc(i.nombre)}${etapaDe(i) !== 'materia_prima' ? ` <span class="badge">${etapaDe(i) === 'en_proceso' ? 'En proceso' : etapaDe(i) === 'suministro' ? '🧽 Limpieza/oficina' : 'Terminado'}</span>` : ''}</td><td class="der">${fmtCant(s)} ${esc(i.unidad)}</td><td class="der">${fmtCant(i.minimo)} ${esc(i.unidad)}</td><td>${est}</td>
+        return `<tr><td><button class="link" data-e="${i.id}" style="text-align:left;color:inherit">${esc(i.nombre)}</button>${etapaDe(i) !== 'materia_prima' ? ` <span class="badge">${etapaDe(i) === 'en_proceso' ? 'En proceso' : etapaDe(i) === 'suministro' ? '🧽 Limpieza/oficina' : 'Terminado'}</span>` : ''}</td><td class="der">${fmtCant(s)} ${esc(i.unidad)}</td><td class="der">${fmtCant(i.minimo)} ${esc(i.unidad)}</td><td>${est}</td>
           <td class="der">$${new Intl.NumberFormat('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 4 }).format(i.costo_usd)} / ${esc(i.unidad)}</td><td class="der">${usd(Math.max(s, 0) * i.costo_usd)}</td>
           <td><button class="link" data-e="${i.id}">Editar</button></td></tr>`; }).join('')}</tbody></table>
       ${(() => { const off = DX.insumos.filter(i => i.activo !== false && !insEnTienda(i, t) && (!q || i.nombre.toLowerCase().includes(q)));
