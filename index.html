@@ -5378,8 +5378,9 @@ function pintarAdmInventario() {
         ${i ? `<label class="interruptor"><input type="checkbox" id="ie-aqui" ${insEnTienda(i, t) ? 'checked' : ''}><span>Se usa en ${esc(S.tienda.nombre)}</span></label>
           ${S.perfil.rol === 'dueno' ? `<label class="interruptor"><input type="checkbox" id="ie-activo" ${i.activo !== false ? 'checked' : ''}><span>Activo en TODAS las tiendas</span></label>` : ''}` : ''}</div>
         ${i ? '<p class="ayuda">"Se usa en…" lo apaga SOLO en esta tienda (las demás lo siguen usando).</p>' : ''}
-        <div class="modal-pie"><button type="button" class="btn btn-sec" id="ie-x">Cancelar</button><span class="espacio"></span><button class="btn btn-primario">Guardar</button></div></form>`, 480);
+        <div class="modal-pie"><button type="button" class="btn btn-sec" id="ie-x">Cancelar</button>${i && puede('inv_editar') ? '<button type="button" class="btn btn-sec rojo" id="ie-unir">🗑️ Eliminar o unir…</button>' : ''}<span class="espacio"></span><button class="btn btn-primario">Guardar</button></div></form>`, 480);
       r.querySelector('#ie-x').onclick = cerrarModal;
+      if (r.querySelector('#ie-unir')) r.querySelector('#ie-unir').onclick = () => unirInsumo(i);
       r.querySelector('#ie-etapa').onchange = e => r.querySelector('#ie-part-c').classList.toggle('oculto', e.target.value !== 'suministro');
       r.querySelector('#f-ins').onsubmit = async e => { e.preventDefault();
         const nombre = limpiar(r.querySelector('#ie-nombre').value), min = leerNum(r.querySelector('#ie-min').value), costo = Number(String(r.querySelector('#ie-costo').value).replace(',', '.'));
@@ -5397,6 +5398,29 @@ function pintarAdmInventario() {
         const aquiD = r.querySelector('#ie-aqui');
         if (i && aquiD && aquiD.checked !== insEnTienda(i, t)) { DX.insumosOff = DX.insumosOff || {}; const l = new Set(DX.insumosOff[t] || []); aquiD.checked ? l.delete(i.id) : l.add(i.id); DX.insumosOff[t] = [...l]; }
         guardarDemo(); cerrarModal(); toast('Insumo guardado'); pintarAdmInventario(); pintarChipStock(); };
+    };
+    // Etapa 83: eliminar un insumo mal creado o unirlo con el bueno (pasa facturas, conteos, ventas, recetas y existencias)
+    const unirInsumo = i => {
+      const otros = DX.insumos.filter(x => x.id !== i.id && x.unidad === i.unidad && x.activo !== false).sort((a, b) => a.nombre.localeCompare(b.nombre, 'es'));
+      const r = abrirModal(`<div class="modal-cab"><h3 class="titulo">Eliminar o unir "${esc(i.nombre)}"</h3></div><div class="modal-cuerpo">
+        <div id="iu-error" class="mensaje-error oculto"></div>
+        <p>Si este insumo está <b>repetido</b> (por ejemplo "GATORADE" y "Gatorade"), escoge el <b>bueno</b>: todo lo de este (facturas, conteos, ventas, recetas, pedidos y lo que hay en existencia) pasa al bueno y este se borra.</p>
+        <label class="campo"><span>Pasar todo a</span><select id="iu-a" class="sel"><option value="">— Ninguno: solo eliminarlo (si nunca se usó) —</option>${otros.map(x => `<option value="${x.id}">${esc(x.nombre)} (${esc(x.unidad)})</option>`).join('')}</select></label>
+        <p class="ayuda">Solo salen los insumos con la misma unidad (${esc(i.unidad)}). Esto no se puede deshacer. Después revisa la existencia del bueno: si hicieron un conteo mientras estaban los dos, puede que haya que contarlo otra vez.</p></div>
+        <div class="modal-pie"><button type="button" class="btn btn-sec" id="iu-x">Cancelar</button><span class="espacio"></span><button type="button" class="btn btn-primario" id="iu-ok">Eliminar</button></div>`, 480);
+      const sel = r.querySelector('#iu-a'), ok = r.querySelector('#iu-ok');
+      sel.onchange = () => { ok.textContent = sel.value ? 'Unir y borrar este' : 'Eliminar'; };
+      r.querySelector('#iu-x').onclick = cerrarModal;
+      const err = m => { r.querySelector('#iu-error').textContent = m; r.querySelector('#iu-error').classList.remove('oculto'); };
+      ok.onclick = async () => {
+        const a = Number(sel.value) || null, bueno = a && DX.insumos.find(x => x.id === a);
+        if (!confirm(a ? `¿Pasar todo de "${i.nombre}" a "${bueno.nombre}" y borrar "${i.nombre}"?` : `¿Eliminar "${i.nombre}"?`)) return;
+        if (!DEMO) return guardando(ok, async () => { await rpc('pos_inv_unir_insumo', { p_clave: A.clave, p_tienda: t, p_de: i.id, p_a: a });
+          cerrarModal(); toast(a ? `Listo: "${i.nombre}" quedó unido en "${bueno.nombre}"` : `"${i.nombre}" eliminado`); refrescarAdmin(); }, err);
+        if (a) { Object.entries(i.stock || {}).forEach(([k, v]) => { bueno.stock = bueno.stock || {}; bueno.stock[k] = (bueno.stock[k] || 0) + v; });
+          Object.values(DX.recetas || {}).forEach(f => f.forEach(x => { if (x.insumo_id === i.id) x.insumo_id = a; })); }
+        else if (Object.values(i.stock || {}).some(v => v) || Object.values(DX.recetas || {}).some(f => f.some(x => x.insumo_id === i.id))) return err('No se puede eliminar: ya se usó. Escoge con cuál unirlo.');
+        DX.insumos = DX.insumos.filter(x => x.id !== i.id); guardarDemo(); cerrarModal(); toast('Listo'); pintarAdmInventario(); pintarChipStock(); };
     };
     $('in-nuevo').onclick = () => editar(null);
     ic.querySelectorAll('[data-est]').forEach(b => b.onclick = () => { INV.estado = b.dataset.est || null; pintarAdmInventario(); });
