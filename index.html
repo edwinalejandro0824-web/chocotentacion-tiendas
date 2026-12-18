@@ -3702,6 +3702,26 @@ async function abrirVacaciones(t, ent) {
   q('#vc-ley').onclick = () => imp(true, false); q('#vc-comp-imp').onclick = () => imp(false, true); q('#vc-dos').onclick = () => imp(true, true);
   pintar(); cargarComp(); tasaDe();
 }
+// Utilidades: totales por tienda/centro y reporte en PDF (18/12/2026, Katherine)
+function utilPorCentro(filas) {
+  const m = new Map();
+  filas.forEach(f => { const k = f.t.centro || ''; if (!m.has(k)) m.set(k, { key: k, centro: k || 'Sin centro', n: 0, leyBs: 0, ded: 0, netoBs: 0, leyUsd: 0, comp: 0, totalUsd: 0, totalBs: 0 });
+    const g = m.get(k); g.n++; ['leyBs', 'ded', 'netoBs', 'leyUsd', 'comp', 'totalUsd', 'totalBs'].forEach(x => g[x] = r2(g[x] + (f.x[x] || 0))); });
+  return [...m.values()];
+}
+function reporteUtilidadesHTML(filas, corte, tasa) {
+  const gs = utilPorCentro(filas), T = kk => r2(filas.reduce((a, f) => a + f.x[kk], 0)), B = n => fmt.format(n);
+  const cab = '<tr><th>Trabajador</th><th>C.I.</th><th>Ingreso</th><th class="der">Días lab.</th><th class="der">Días util.</th><th class="der">Ley Bs</th><th class="der">Ded. 0,5 %</th><th class="der">Neto ley Bs</th><th class="der">Ley $</th><th class="der">Bono compl. $</th><th class="der">Total $</th><th class="der">Total Bs</th></tr>';
+  const fila = g => `<td class="der">${B(g.leyBs)}</td><td class="der">${B(g.ded)}</td><td class="der">${B(g.netoBs)}</td><td class="der">${usd(g.leyUsd)}</td><td class="der">${usd(g.comp)}</td><td class="der">${usd(g.totalUsd)}</td><td class="der">${B(g.totalBs)}</td>`;
+  return `<div><div class="cab"><div><h2>Utilidades (bono de diciembre) ${esc(corte.slice(0, 4))}</h2><p class="nota">${esc(NEGOCIO_NOMBRE)} · Fecha de pago ${fechaCorta(corte)} · Tasa BCV ${B(tasa)} · Emitido ${fechaCorta(hoyVE())}</p></div></div>
+    <h3>Total por tienda</h3><table class="rel"><tr><th>Tienda / centro</th><th class="der">Trabajadores</th><th class="der">Ley Bs</th><th class="der">Ded. 0,5 %</th><th class="der">Neto ley Bs</th><th class="der">Ley $</th><th class="der">Bono compl. $</th><th class="der">Total $</th><th class="der">Total Bs</th></tr>
+      ${gs.map(g => `<tr><td>${esc(g.centro)}</td><td class="der">${g.n}</td>${fila(g)}</tr>`).join('')}
+      <tr class="tot"><td>Total</td><td class="der">${filas.length}</td>${fila({ leyBs: T('leyBs'), ded: T('ded'), netoBs: T('netoBs'), leyUsd: T('leyUsd'), comp: T('comp'), totalUsd: T('totalUsd'), totalBs: T('totalBs') })}</tr></table>
+    ${gs.map(g => `<h3>${esc(g.centro)}</h3><table class="rel">${cab}
+      ${filas.filter(f => (f.t.centro || '') === g.key).map(f => `<tr><td>${esc(nomNombre(f.t))}</td><td>${esc(f.t.cedula || '')}</td><td>${fechaCorta(f.t.fecha_ingreso)}</td><td class="der">${fmtCant(f.x.dias)}</td><td class="der">${fmtCant(f.x.diasUtil)}</td>${fila(f.x)}</tr>`).join('')}
+      <tr class="tot"><td colspan="5">Total ${esc(g.centro)} (${g.n})</td>${fila(g)}</tr></table>`).join('')}
+    <p class="nota" style="margin-top:8px">Ley: (sueldo diario + alícuota de bono vacacional 15/360) × días de utilidades, menos 0,5 %. Bono complemento: base mensual en $ ÷ 30 × días de utilidades.</p></div>`;
+}
 function pintarLiquidaciones(c) {
   const cfg = NOMD.config, hoy = hoyVE(); LIQ.corte = LIQ.corte || hoy; LIQ.anio = LIQ.anio || Number(hoy.slice(0, 4));
   const ts = NOMD.trabajadores.filter(t => t.activo || t.fecha_egreso).sort((a, b) => nomNombre(a).localeCompare(nomNombre(b)));
@@ -3728,15 +3748,18 @@ function pintarLiquidaciones(c) {
         <label class="campo" style="margin:0"><span>Fecha de pago</span><input id="lq-pago" type="date" class="txt" value="${corte}"></label>
         <label class="campo" style="margin:0"><span>Tasa BCV</span><input id="lq-tasa" class="txt num" value="${fmt.format(tasa)}" style="max-width:100px"></label>
         <label class="campo" style="margin:0"><span>Fecha de emisión</span><input id="lq-emi" type="date" class="txt" value="${LIQ.emision || hoyVE()}"></label>
-        <span class="espacio"></span><button class="btn btn-sec" id="lq-recs">🧾 Recibos de todos</button><button class="btn btn-sec" id="lq-xls">Copiar para Excel</button></div>
+        <span class="espacio"></span><button class="btn btn-sec" id="lq-recs">🧾 Recibos de todos</button><button class="btn btn-sec" id="lq-pdf">📄 Reporte en PDF</button><button class="btn btn-sec" id="lq-xls">Copiar para Excel</button></div>
+      ${utilPorCentro(filas).length > 1 ? `<h3 style="margin:10px 0 4px">Total por tienda</h3><div class="tabla-scroll"><table class="tabla-simple num" style="max-width:900px"><thead><tr><th>Tienda / centro</th><th class="der">Trabajadores</th><th class="der">Neto ley Bs</th><th class="der">Ley $</th><th class="der">Bono complemento $</th><th class="der">Total $</th><th class="der">Total Bs</th></tr></thead><tbody>
+        ${utilPorCentro(filas).map(g => `<tr><td>${esc(g.centro)}</td><td class="der">${g.n}</td><td class="der">${fmt.format(g.netoBs)}</td><td class="der">${usd(g.leyUsd)}</td><td class="der">${usd(g.comp)}</td><td class="der"><b>${usd(g.totalUsd)}</b></td><td class="der">${fmt.format(g.totalBs)}</td></tr>`).join('')}
+        <tr class="total"><td>Total</td><td class="der">${filas.length}</td><td class="der">${fmt.format(T('netoBs'))}</td><td class="der">${usd(T('leyUsd'))}</td><td class="der">${usd(T('comp'))}</td><td class="der">${usd(T('totalUsd'))}</td><td class="der">${fmt.format(T('totalBs'))}</td></tr></tbody></table></div><h3 style="margin:12px 0 4px">Detalle por trabajador</h3>` : ''}
       <p class="ayuda">Como el Excel de utilidades: días trabajados hasta la fecha de pago (con 1 año o más = 360), días de utilidades = días × 30 ÷ 360.
         <b>Ley</b>: (sueldo diario Bs. ${fmt.format(cfg.sueldo_minimo_bs / 30)} + alícuota de bono vacacional 15/360) × días, menos 0,5 %. <b>Bono complemento</b>: la base mensual en $ de cada persona ÷ 30 × días (se cambia en la columna; vacía = su paquete).</p>
       <div class="tabla-scroll"><table class="tabla-simple num"><thead><tr><th>Trabajador</th><th>Ingreso</th><th class="der">Días laborados</th><th class="der">Días utilidades</th><th class="der">Ley Bs</th><th class="der">Deducción 0,5 %</th><th class="der">Neto ley Bs</th><th class="der">Ley $</th>
         <th class="der">Base complemento $/mes</th><th class="der">Bono complemento $</th><th class="der">Total $</th><th class="der">Total Bs</th><th></th></tr></thead><tbody>
-      ${filas.map(f => (f.t.centro !== centro ? (centro = f.t.centro, `<tr class="nm-centro"><td colspan="13">${esc(centro || 'Sin centro')}</td></tr>`) : '') + `<tr><td>${esc(nomNombre(f.t))}</td><td>${fechaCorta(f.t.fecha_ingreso)}</td>
+      ${filas.map((f, ix) => (f.t.centro !== centro ? (centro = f.t.centro, `<tr class="nm-centro"><td colspan="13">${esc(centro || 'Sin centro')}</td></tr>`) : '') + `<tr><td>${esc(nomNombre(f.t))}</td><td>${fechaCorta(f.t.fecha_ingreso)}</td>
         <td class="der">${fmtCant(f.x.dias)}</td><td class="der">${fmtCant(f.x.diasUtil)}</td><td class="der">${fmt.format(f.x.leyBs)}</td><td class="der">${fmt.format(f.x.ded)}</td><td class="der">${fmt.format(f.x.netoBs)}</td><td class="der">${usd(f.x.leyUsd)}</td>
         <td class="der"><input class="txt num lq-base" data-t="${f.t.id}" value="${f.t.utilidades_base_usd != null ? fmt.format(f.t.utilidades_base_usd) : ''}" placeholder="${fmt.format(f.x.base)}" style="width:80px"></td>
-        <td class="der">${usd(f.x.comp)}</td><td class="der"><b>${usd(f.x.totalUsd)}</b></td><td class="der">${fmt.format(f.x.totalBs)}</td><td><button class="link lq-rec" data-t="${f.t.id}">🧾 Recibo</button></td></tr>`).join('')}
+        <td class="der">${usd(f.x.comp)}</td><td class="der"><b>${usd(f.x.totalUsd)}</b></td><td class="der">${fmt.format(f.x.totalBs)}</td><td><button class="link lq-rec" data-t="${f.t.id}">🧾 Recibo</button></td></tr>` + ((filas[ix + 1]?.t.centro || null) !== (f.t.centro || null) ? (g => `<tr class="total"><td colspan="4">Total ${esc(g.centro)} (${g.n})</td><td class="der">${fmt.format(g.leyBs)}</td><td class="der">${fmt.format(g.ded)}</td><td class="der">${fmt.format(g.netoBs)}</td><td class="der">${usd(g.leyUsd)}</td><td></td><td class="der">${usd(g.comp)}</td><td class="der">${usd(g.totalUsd)}</td><td class="der">${fmt.format(g.totalBs)}</td><td></td></tr>`)(utilPorCentro(filas).find(g => g.key === (f.t.centro || ''))) : '')).join('')}
       <tr class="total"><td colspan="4">Total (${filas.length} trabajadores)</td><td class="der">${fmt.format(T('leyBs'))}</td><td class="der">${fmt.format(T('ded'))}</td><td class="der">${fmt.format(T('netoBs'))}</td><td class="der">${usd(T('leyUsd'))}</td><td></td><td class="der">${usd(T('comp'))}</td><td class="der">${usd(T('totalUsd'))}</td><td class="der">${fmt.format(T('totalBs'))}</td></tr></tbody></table></div>
       ${sinFecha.length ? `<p class="ayuda">⚠️ Sin fecha de ingreso (no se calculan): ${sinFecha.map(t => esc(nomNombre(t))).join(', ')}. Se carga en Trabajadores → Editar.</p>` : ''}
       <p class="ayuda">Los trabajadores a destajo no salen aquí.</p>`;
@@ -3750,6 +3773,7 @@ function pintarLiquidaciones(c) {
     const recU = fs => nomImprimir(fs.map(f => reciboUtilidadesHTML(f.t, f.x, corte.slice(0, 4), tasa, LIQ.emision || hoyVE())), fs.length === 1 ? 'Recibo de utilidades ' + nomNombre(fs[0].t) : 'Recibos de utilidades ' + corte.slice(0, 4));
     k.querySelector('#lq-recs').onclick = () => filas.length ? recU(filas) : toast('No hay trabajadores', true);
     k.querySelectorAll('.lq-rec').forEach(bt => bt.onclick = () => recU(filas.filter(f => f.t.id === Number(bt.dataset.t))));
+    k.querySelector('#lq-pdf').onclick = () => filas.length ? nomImprimir([reporteUtilidadesHTML(filas, corte, tasa)], 'Utilidades ' + corte.slice(0, 4), true) : toast('No hay trabajadores', true);
     k.querySelector('#lq-xls').onclick = () => copiarTexto(tsv(['Centro', 'Trabajador', 'Cédula', 'Ingreso', 'Fecha de pago', 'Días laborados', 'Días utilidades', 'Sueldo mensual Bs', 'Diario Bs', 'Ley Bs', 'Deducción 0,5 %', 'Neto ley Bs', 'Ley $', 'Base complemento $', 'Bono complemento $', 'Bono complemento Bs', 'Total $', 'Total Bs'],
       filas.map(f => [f.t.centro || '', nomNombre(f.t), f.t.cedula, f.t.fecha_ingreso, corte, f.x.dias, numXls(f.x.diasUtil), numXls(cfg.sueldo_minimo_bs), numXls(f.x.diario), numXls(f.x.leyBs), numXls(f.x.ded), numXls(f.x.netoBs), numXls(f.x.leyUsd),
         numXls(f.x.base), numXls(f.x.comp), numXls(f.x.compBs), numXls(f.x.totalUsd), numXls(f.x.totalBs)])));
