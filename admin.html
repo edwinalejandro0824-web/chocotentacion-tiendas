@@ -2415,7 +2415,15 @@ async function revisarVersionApp() {
   if (DEMO || !('serviceWorker' in navigator)) return;
   try { const t = await (await fetch('sw.js?v=' + Date.now(), { cache: 'no-store' })).text(); const v = (t.match(/CACHE = '([^']+)'/) || [])[1]; if (!v) return;
     if (MENU.app === null) { MENU.app = v; return; }
-    if (v !== MENU.app && !S.carrito?.length && !cobrando()) location.reload();
+    if (v === MENU.app) return;
+    // 18/12/2026: SOLO se renueva sola en la pantalla de vender vacía. En Administración (facturas, conteos, nómina…) NUNCA:
+    // se borraba lo que estaban cargando y volvía al Panel. Ahí sale un aviso para actualizar cuando quieran.
+    const enVenta = !$('vista-venta')?.classList.contains('oculto') && !document.body.classList.contains('sin-caja');
+    if (enVenta && !S.carrito?.length && !cobrando()) return location.reload();
+    if (!$('aviso-version')) { const b = document.createElement('button'); b.id = 'aviso-version'; b.type = 'button';
+      b.textContent = '🔄 Hay una versión nueva · toca aquí cuando termines lo que estás cargando';
+      b.style.cssText = 'position:fixed;left:50%;transform:translateX(-50%);bottom:14px;z-index:9999;background:#2B1A12;color:#fff;border:0;border-radius:999px;padding:10px 16px;font:600 13px inherit;box-shadow:0 4px 14px rgba(0,0,0,.25);max-width:92vw';
+      b.onclick = () => { if (confirm('¿Actualizar ahora? Si estás cargando algo sin guardar, se pierde.')) location.reload(); }; document.body.appendChild(b); }
   } catch (e) { }
 }
 setInterval(revisarVersionApp, 120000); setTimeout(revisarVersionApp, 5000);
