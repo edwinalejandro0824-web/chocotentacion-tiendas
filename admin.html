@@ -6516,22 +6516,23 @@ async function cargarPedidosReal() {
     .map(p => ({ ...p, items: p.items.map(i => ({ ...i, cantidad: num(i.cantidad) })) }));
 }
 // ---- Pedidos de mercancía (etapa 15): la tienda anota en una LISTA lo que necesita; el dueño ve el consolidado por proveedor ----
-const PDV = { vista: null, cant: {}, nec: {}, q: '', bajo: false, dias: null, nota: '' };
+const PDV = { vista: null, cant: {}, nec: {}, q: '', bajo: false, dias: null, nota: '', sem: 2.5 };
 const valorPedido = items => r2((items || []).reduce((a, x) => a + Number(x.cantidad) * (DX.insumos.find(i => i.id === Number(x.insumo_id))?.costo_usd || 0), 0));
 let PRESC = null;   // presupuesto de compras de la semana de la tienda
-// 09/12/2026 (dueño): si la proyección del pedido pasa de 100 %, el presupuesto sube igual (45 % × proyección; tope 150 %)
-const proyPresu = () => Math.min(150, Math.max(100, Number(PDV.pct) || 100));
+// 20/12/2026 (Sra. Betsy, etapa 84): el pedido es para 2½ SEMANAS (o 3, 4 u otro de 1 a 6) y el presupuesto = 45 % de la última semana × semanas
+const semPresu = () => Math.min(6, Math.max(1, Number(PDV.sem) || 2.5));
+const semTxt = s => (s === 2.5 ? '2½' : fmtCant(s)) + (s === 1 ? ' semana' : ' semanas');
 let PRESC_FECHA = null;
 async function cargarPresupuestoCompras(fecha) {
   const t = S.tienda.id;
   if (fecha === undefined) fecha = PRESC_FECHA; else PRESC_FECHA = fecha;
-  if (!DEMO) { try { PRESC = await rpc('pos_compras_presupuesto', { p_tienda: t, p_fecha: fecha, p_proy: proyPresu() }); ['venta_anterior', 'presupuesto', 'usado', 'disponible'].forEach(k => PRESC[k] = num(PRESC[k])); } catch (e) { PRESC = null; } return; }
+  if (!DEMO) { try { PRESC = await rpc('pos_compras_presupuesto', { p_tienda: t, p_fecha: fecha, p_semanas: semPresu() }); ['venta_anterior', 'presupuesto', 'usado', 'disponible'].forEach(k => PRESC[k] = num(PRESC[k])); } catch (e) { PRESC = null; } return; }
   const hoy = hoyVE(); let lunes = hoy; while (nomDow(lunes) !== 1) lunes = sumarDias(lunes, -1);
   const desde = sumarDias(lunes, -7), hasta = sumarDias(lunes, -1);
   const venta = r2(DEMO_VENTAS.filter(v => v.tienda_id === t && v.estado !== 'anulada' && diaVE(v.fecha) >= desde && diaVE(v.fecha) <= hasta).reduce((a, v) => a + v.total_usd, 0));
-  const usado = r2((DX.pedidos || []).filter(p => p.tienda_id === t && !['rechazado', 'cancelado'].includes(p.estado) && diaVE(p.creado_en) >= lunes).reduce((a, p) => a + (p.total_usd ?? valorPedido(p.items)), 0));
-  const fac = proyPresu() / 100;
-  PRESC = { pct: r2(45 * fac), pct_base: 45, proyeccion: proyPresu(), desde, hasta, semana: lunes, venta_anterior: venta, presupuesto_base: r2(venta * 0.45), presupuesto: r2(venta * 0.45 * fac), usado, disponible: r2(venta * 0.45 * fac - usado) };
+  const sem = semPresu(), dias = Math.ceil(sem * 7), dia = fecha || hoy, vd = sumarDias(dia, 1 - dias);
+  const usado = r2((DX.pedidos || []).filter(p => p.tienda_id === t && !['rechazado', 'cancelado'].includes(p.estado) && (p.para_fecha || diaVE(p.creado_en)) >= vd).reduce((a, p) => a + (p.total_usd ?? valorPedido(p.items)), 0));
+  PRESC = { pct: 45, pct_base: 45, semanas: sem, dias, desde, hasta, semana: vd, ventana_desde: vd, venta_anterior: venta, presupuesto_semana: r2(venta * 0.45), presupuesto: r2(venta * 0.45 * sem), usado, disponible: r2(venta * 0.45 * sem - usado) };
 }
 function repintarPedidos() { if (A.tab === 'compras') cargarPresupuestoCompras().then(pintarAdmCompras); else pintarAdmInventario(); }
 // ---- QUÉ VENDE CADA TIENDA (21/11/2026, dueño): productos y materia prima por tienda con casillas ----
@@ -6678,19 +6679,19 @@ function pintarHacerPedido(c, t, ic, optsIns) {
   const cons = PDV.consumo[t], cubre = cons.dias > 0, gasto = cons.consumo;
   // 24/11/2026 (dueño): la PROYECCIÓN es solo informativa = reponer lo gastado en la semana × el % escogido − lo que hay
   // (en presentaciones de compra). La líder escribe a mano lo que va a pedir; nada se llena solo.
-  const pctR = PDV.pct || 100;
-  const proy = i => { const g = gasto[i.id]; if (!(g > 0)) return 0; const f = presIns(i.id).f, falta = Math.max(0, g * pctR / 100 - Math.max(stockDe(i, t), 0));
+  const semR = semPresu();
+  const proy = i => { const g = gasto[i.id]; if (!(g > 0)) return 0; const f = presIns(i.id).f, falta = Math.max(0, g * semR - Math.max(stockDe(i, t), 0));
     return falta > 0.0001 ? (f > 1 ? Math.ceil(falta / f - 0.0001) : Math.round(falta * 100) / 100) : 0; };
   const haySum = DX.insumos.some(i => i.activo !== false && esSuministro(i));
   c.innerHTML = `${!haySum ? '<p class="ayuda">🧽 Limpieza, oficina y otros no se piden aquí: van como <b>Solicitud de pago</b> (Compras → 📝 Solicitudes de pago), que es "otros gastos".</p>' : ''}<nav class="sub-tabs prov-vistas ${haySum ? '' : 'oculto'}"><button type="button" class="sub-tab ${esSum ? '' : 'activa'}" data-ptipo="mp">🥫 Materia prima</button><button type="button" class="sub-tab ${esSum ? 'activa' : ''}" data-ptipo="suministro">🧽 Limpieza, oficina y otros</button></nav>
     ${esSum ? '<p class="ayuda">Esto <b>no es materia prima</b>: va en un pedido aparte, no cuenta en el presupuesto de compras de materia prima y en el balance va a su partida (limpieza, papelería…).</p>' : ''}
     <section class="graf presu-compras" id="pd-presu"></section>
-    <div class="adm-barra"><p>${cubre ? `<b>Proyección</b> (solo para guiarte): reponer lo que se gastó${cons.dias < 7 ? ` (esta tienda lleva ${fmtCant(cons.dias)} día(s) vendiendo, así que se proyectó a 7 días)` : ' en los últimos 7 días'} × el porcentaje de abajo, menos lo que <b>hay</b>, en presentaciones de compra. Tú decides: escribe en <b>Pedir</b> lo que vas a pedir (puedes tocar el número de la proyección para copiarlo). Lo que quede en blanco no se pide.` : `Todavía no hay ventas para calcular lo que se gasta: escribe en <b>Pedir</b> lo que vas a pedir. Lo que quede en blanco no se pide.`} El dueño junta los pedidos de todas las tiendas y compra por proveedor.</p></div>
-    ${cubre ? `<div class="adm-barra"><b>Reponer:</b>${[100, 110, 120].map(x => `<button type="button" class="sub-tab ${pctR === x ? 'activa' : ''}" data-pct="${x}">${x} %</button>`).join('')}
-      <input id="pd-pct" class="txt num" inputmode="numeric" placeholder="Otro %" style="width:90px" value="${[100, 110, 120].includes(pctR) ? '' : pctR}"><span class="ayuda">de lo gastado en la semana</span></div>` : ''}
+    <div class="adm-barra"><p>${cubre ? `<b>Proyección</b> (solo para guiarte): lo que se gastó${cons.dias < 7 ? ` (esta tienda lleva ${fmtCant(cons.dias)} día(s) vendiendo, así que se proyectó a 7 días)` : ' en los últimos 7 días'} × las <b>semanas</b> de abajo, menos lo que <b>hay</b>, en presentaciones de compra. Tú decides: escribe en <b>Pedir</b> lo que vas a pedir (puedes tocar el número de la proyección para copiarlo). Lo que quede en blanco no se pide.` : `Todavía no hay ventas para calcular lo que se gasta: escribe en <b>Pedir</b> lo que vas a pedir. Lo que quede en blanco no se pide.`} El dueño junta los pedidos de todas las tiendas y compra por proveedor.</p></div>
+    ${esSum ? '' : `<div class="adm-barra"><b>Pedir para:</b>${[2.5, 3, 4].map(x => `<button type="button" class="sub-tab ${semR === x ? 'activa' : ''}" data-sem="${x}">${semTxt(x)}</button>`).join('')}
+      <input id="pd-sem" class="txt num" inputmode="decimal" placeholder="Otro" style="width:80px" value="${[2.5, 3, 4].includes(semR) ? '' : fmtCant(semR)}"><span class="ayuda">semanas (de 1 a 6). Lo normal es 2½ semanas: el presupuesto es para ese tiempo.</span></div>`}
     <div class="adm-barra"><input id="pd-q" class="txt" placeholder="Buscar insumo o proveedor…" value="${esc(PDV.q)}" style="max-width:320px">
       <label class="interruptor" style="margin:0"><input type="checkbox" id="pd-bajo" ${PDV.bajo ? 'checked' : ''}><span>Solo lo que está por agotarse</span></label></div>
-    <table class="tabla-simple num"><thead><tr><th>Insumo</th><th>Proveedor</th><th class="der">Hay</th>${cubre ? '<th class="der" title="Lo que se gastó en 7 días según lo vendido, la producción y las mermas">Gastó en la semana</th>' : ''}<th class="der">Mínimo</th>${cubre ? `<th class="der">Proyección ${pctR} %<br><small>(informativa)</small></th>` : ''}<th class="der">Pedir <small>(en presentación de compra)</small></th></tr></thead><tbody>
+    <table class="tabla-simple num"><thead><tr><th>Insumo</th><th>Proveedor</th><th class="der">Hay</th>${cubre ? '<th class="der" title="Lo que se gastó en 7 días según lo vendido, la producción y las mermas">Gastó en la semana</th>' : ''}<th class="der">Mínimo</th>${cubre ? `<th class="der">Proyección ${semTxt(semR)}<br><small>(informativa)</small></th>` : ''}<th class="der">Pedir <small>(en presentación de compra)</small></th></tr></thead><tbody>
     ${vis.map(i => { const s = stockDe(i, t), bajo = s <= i.minimo, p = provDe(i.proveedor_id);
       return `<tr><td>${esc(i.nombre)}</td><td>${p ? esc(p.nombre) : '<span class="ayuda">—</span>'}</td>
         <td class="der ${s <= 0 ? 'rojo' : ''}">${fmtCant(Math.max(s, 0))} ${esc(i.unidad)}</td>${cubre ? `<td class="der">${gasto[i.id] ? fmtCant(gasto[i.id]) : '—'}</td>` : ''}<td class="der">${bajo && i.minimo ? `<span class="badge abierta">${fmtCant(i.minimo)}</span>` : fmtCant(i.minimo)}</td>
@@ -6700,7 +6701,7 @@ function pintarHacerPedido(c, t, ic, optsIns) {
     <section class="graf"><div class="campo"><span>¿En cuántos días tiene que llegar? *</span><div class="pd-dias">${[2, 4, 5, 7, 15].map(d => `<button type="button" class="sub-tab ${PDV.dias === d ? 'activa' : ''}" data-d="${d}">${d} días</button>`).join('')}
         <input id="pd-otro" class="txt num" inputmode="numeric" placeholder="Otro" style="width:80px" value="${PDV.dias && ![2, 4, 5, 7, 15].includes(PDV.dias) ? PDV.dias : ''}">
         <label class="ayuda" style="margin-left:8px">o la fecha: <input id="pd-fecha" type="date" class="txt corto" min="${hoy}" max="${sumarDias(hoy, 60)}" value="${PDV.dias ? sumarDias(hoy, PDV.dias) : ''}"></label></div>
-        <p class="ayuda">${PDV.dias ? `Tiene que llegar a más tardar el ${fechaLarga(sumarDias(hoy, PDV.dias))}.` : ''} Se puede adelantar el pedido de la semana que viene: escoge la fecha en que debe llegar y cuenta en el presupuesto de ESA semana.</p></div>
+        <p class="ayuda">${PDV.dias ? `Tiene que llegar a más tardar el ${fechaLarga(sumarDias(hoy, PDV.dias))}.` : ''} El presupuesto se cuenta desde la fecha de llegada hacia atrás (las semanas que escogiste arriba).</p></div>
       <label class="campo"><span>Nota (opcional)</span><input id="pd-nota" class="txt" value="${esc(PDV.nota)}" placeholder="Ej. que el sirope sea de la marca de siempre"></label>
       <div id="pd-error" class="mensaje-error oculto"></div>
       <button class="btn btn-primario" id="pd-enviar">Enviar pedido (<span id="pd-n">${n()}</span> productos)</button></section>`;
@@ -6711,14 +6712,15 @@ function pintarHacerPedido(c, t, ic, optsIns) {
     if (esSum) { box.innerHTML = `<h4>🧽 Limpieza, oficina y otros</h4><p class="ayuda">Valor aprox. de este pedido: <b>${usd(este)}</b>. No cuenta en el presupuesto de materia prima.</p>`; btn.disabled = false; return; }
     if (!b) { box.innerHTML = '<p class="ayuda">No se pudo calcular el presupuesto de compras.</p>'; return; }
     if (!(b.venta_anterior > 0)) {   // 24/11/2026: tienda sin ventas la semana pasada (Express, 2.0) → sin límite esta semana
-      box.innerHTML = `<h4>💰 Presupuesto de compras de la semana</h4><p class="ayuda">Esta tienda no tiene ventas de la semana pasada (${fechaCorta(b.desde)} al ${fechaCorta(b.hasta)}), así que esta semana <b>no hay límite</b>. Desde la semana que viene el pedido no podrá pasar del ${b.pct} % de lo vendido.</p>`;
+      box.innerHTML = `<h4>💰 Presupuesto de compras</h4><p class="ayuda">Esta tienda no tiene ventas de la semana pasada (${fechaCorta(b.desde)} al ${fechaCorta(b.hasta)}), así que por ahora <b>no hay límite</b>. Cuando tenga una semana de ventas, el pedido no podrá pasar del 45 % de lo vendido × las semanas que escojas.</p>`;
       btn.disabled = false; return; }
     const queda = r2(b.disponible - este), pasa = queda < -0.009, pct = b.presupuesto > 0 ? Math.min(100, ((b.usado + este) / b.presupuesto) * 100) : 100;
-    box.innerHTML = `<h4>💰 Presupuesto de compras de la semana</h4>
-      <p class="ayuda">${b.proyeccion > 100 ? `45 % × proyección ${b.proyeccion} % = <b>${fmt.format(b.pct)} %</b>` : `${b.pct} %`} de lo vendido del ${fechaCorta(b.desde)} al ${fechaCorta(b.hasta)} (${usd(b.venta_anterior)}).${b.proyeccion > 100 ? ` Sin la proyección serían ${usd(b.presupuesto_base)}.` : ''}${(Number(PDV.pct) || 100) > 150 ? ' <b>El presupuesto sube como máximo hasta 150 %.</b>' : ''}</p>
-      <div class="kpis kpis-chico"><div><span>Presupuesto</span><b class="num">${usd(b.presupuesto)}</b></div><div><span>Ya pedido esta semana</span><b class="num">${usd(b.usado)}</b></div>
+    const sb_ = Number(b.semanas) || semPresu();
+    box.innerHTML = `<h4>💰 Presupuesto de compras para ${semTxt(sb_)}</h4>
+      <p class="ayuda">45 % de lo vendido del ${fechaCorta(b.desde)} al ${fechaCorta(b.hasta)} (${usd(b.venta_anterior)} → <b>${usd(b.presupuesto_semana ?? b.presupuesto_base)}</b> por semana) × ${semTxt(sb_)} = <b>${usd(b.presupuesto)}</b>.</p>
+      <div class="kpis kpis-chico"><div><span>Presupuesto ${semTxt(sb_)}</span><b class="num">${usd(b.presupuesto)}</b></div><div><span>Ya pedido desde el ${fechaCorta(b.ventana_desde || b.semana)}</span><b class="num">${usd(b.usado)}</b></div>
         <div><span>Este pedido</span><b class="num">${usd(este)}</b></div><div><span>${pasa ? 'Te pasas por' : 'Queda'}</span><b class="num ${pasa ? 'rojo' : ''}">${usd(Math.abs(queda))}</b></div></div>
-      ${b.usado > 0 ? `<p class="ayuda">“Ya pedido esta semana” son los pedidos de esta tienda desde el lunes ${fechaCorta(b.semana)} (menos los rechazados y cancelados): ${(DX.pedidos || []).filter(p => p.tienda_id === t && tipoPedido(p) === 'mp' && !['rechazado', 'cancelado'].includes(p.estado) && p.creado_en && diaVE(p.creado_en) >= b.semana).map(p => `<b>N° ${p.id}</b> del ${fechaCorta(diaVE(p.creado_en))} (${(ESTADO_PEDIDO[p.estado] || [p.estado])[0]}) ${usd(p.total_usd ?? valorPedido(p.items))}`).join(' · ') || usd(b.usado)}. El presupuesto es de toda la semana, no de cada pedido.</p>` : ''}
+      ${b.usado > 0 ? `<p class="ayuda">“Ya pedido” son los pedidos de materia prima de esta tienda que llegan desde el ${fechaCorta(b.ventana_desde || b.semana)} (las últimas ${semTxt(sb_)} antes de la llegada de este pedido; sin los rechazados y cancelados): ${(DX.pedidos || []).filter(p => p.tienda_id === t && tipoPedido(p) === 'mp' && !['rechazado', 'cancelado'].includes(p.estado) && (p.para_fecha || (p.creado_en && diaVE(p.creado_en))) >= (b.ventana_desde || b.semana)).map(p => `<b>N° ${p.id}</b> llega el ${fechaCorta(p.para_fecha || diaVE(p.creado_en))} (${(ESTADO_PEDIDO[p.estado] || [p.estado])[0]}) ${usd(p.total_usd ?? valorPedido(p.items))}`).join(' · ') || usd(b.usado)}. El presupuesto es para las ${semTxt(sb_)}, no para cada pedido.</p>` : ''}
       <div class="barra-presu"><i style="width:${pct.toFixed(1)}%" class="${pasa ? 'mal' : pct > 85 ? 'medio' : ''}"></i></div>
       ${pasa ? `<p class="mensaje-error">🚨 Este pedido se pasa del presupuesto por <b>${usd(-queda)}</b>. ${jefe ? 'Revísalo; como puedes aprobar pedidos, igual lo puedes enviar.' : 'Recorta cantidades hasta que quede dentro del presupuesto para poder enviarlo.'}</p>` : ''}`;
     btn.disabled = pasa && !jefe;
@@ -6728,9 +6730,9 @@ function pintarHacerPedido(c, t, ic, optsIns) {
   c.querySelector('#pd-q').oninput = e => { PDV.q = e.target.value; redibujar(); };
   c.querySelector('#pd-bajo').onchange = e => { PDV.bajo = e.target.checked; pintarHacerPedido(c, t, ic, optsIns); };
   c.querySelectorAll('[data-ptipo]').forEach(b => b.onclick = () => { PDV.tipo = b.dataset.ptipo; pintarHacerPedido(c, t, ic, optsIns); });
-  const conPct = v => { PDV.pct = v; cargarPresupuestoCompras().then(() => pintarHacerPedido(c, t, ic, optsIns)); };
-  c.querySelectorAll('[data-pct]').forEach(b => b.onclick = () => conPct(Number(b.dataset.pct)));
-  if (c.querySelector('#pd-pct')) c.querySelector('#pd-pct').onchange = e => { const v = leerNum(e.target.value); if (v > 0) conPct(Math.round(v)); };
+  const conSem = v => { PDV.sem = Math.min(6, Math.max(1, Math.round(v * 2) / 2)); cargarPresupuestoCompras().then(() => pintarHacerPedido(c, t, ic, optsIns)); };
+  c.querySelectorAll('[data-sem]').forEach(b => b.onclick = () => conSem(Number(b.dataset.sem)));
+  if (c.querySelector('#pd-sem')) c.querySelector('#pd-sem').onchange = e => { const v = leerNum(e.target.value); if (v > 0) conSem(v); };
   c.querySelectorAll('.pd-usar').forEach(b => b.onclick = () => { const pc = c.querySelector(`.pd-c[data-i="${b.dataset.i}"]`); pc.value = fmtCant(Number(b.dataset.v)); pc.oninput(); });
   c.querySelectorAll('.pd-n').forEach(x => x.oninput = () => { const id = x.dataset.i, v = leerNum(x.value), pc = c.querySelector(`.pd-c[data-i="${id}"]`);
     if (v > 0) { PDV.nec[id] = v; const f = Number(pc.dataset.f) || 1, falta0 = Math.max(0, v - Number(x.dataset.hay)), packs = f > 1 ? Math.ceil(falta0 / f - 0.0001) : Math.round(falta0 * 1000) / 1000;
@@ -6751,11 +6753,11 @@ function pintarHacerPedido(c, t, ic, optsIns) {
     if (!PDV.dias || PDV.dias > 60) return err('Elige en cuántos días tiene que llegar');
     const este = valorPedido(items);
     if (!esSum && PRESC && PRESC.venta_anterior > 0 && este > PRESC.disponible + 0.009) { if (!jefe) return err(`Este pedido se pasa del presupuesto por ${usd(este - PRESC.disponible)}. Recorta para poder enviarlo.`);
-      if (!confirm(`Este pedido se pasa del presupuesto de la semana por ${usd(este - PRESC.disponible)}. ¿Enviarlo igual?`)) return; }
+      if (!confirm(`Este pedido se pasa del presupuesto por ${usd(este - PRESC.disponible)}. ¿Enviarlo igual?`)) return; }
     const nota = limpiar(PDV.nota), dias = PDV.dias;
     const listo = msg => { items.forEach(x => delete PDV.cant[x.insumo_id]); PDV.nec = {}; PDV.sugerido = {}; PDV.consumo = {}; PDV.nota = ''; PDV.dias = null; PDV.vista = 'lista'; toast(msg); };
     if (!DEMO) return guardando(c.querySelector('#pd-enviar'), async () => {
-      const id = await rpc('pos_pedido_crear', { p_clave: A.clave, p_tienda: t, p: { dias, nota: nota || null, items, proyeccion_pct: proyPresu() } });
+      const id = await rpc('pos_pedido_crear', { p_clave: A.clave, p_tienda: t, p: { dias, nota: nota || null, items, semanas: semPresu() } });
       listo(`Pedido N° ${id} enviado`); refrescarAdmin(); }, err);
     DX.pedidos = DX.pedidos || [];
     const u = DX.usuarios.find(x => x.id === DX.usuarioActual);
