@@ -6530,9 +6530,13 @@ async function cargarPresupuestoCompras(fecha) {
   const hoy = hoyVE(); let lunes = hoy; while (nomDow(lunes) !== 1) lunes = sumarDias(lunes, -1);
   const desde = sumarDias(lunes, -7), hasta = sumarDias(lunes, -1);
   const venta = r2(DEMO_VENTAS.filter(v => v.tienda_id === t && v.estado !== 'anulada' && diaVE(v.fecha) >= desde && diaVE(v.fecha) <= hasta).reduce((a, v) => a + v.total_usd, 0));
-  const sem = semPresu(), dias = Math.ceil(sem * 7), dia = fecha || hoy, vd = sumarDias(dia, 1 - dias);
-  const usado = r2((DX.pedidos || []).filter(p => p.tienda_id === t && !['rechazado', 'cancelado'].includes(p.estado) && (p.para_fecha || diaVE(p.creado_en)) >= vd).reduce((a, p) => a + (p.total_usd ?? valorPedido(p.items)), 0));
-  PRESC = { pct: 45, pct_base: 45, semanas: sem, dias, desde, hasta, semana: vd, ventana_desde: vd, venta_anterior: venta, presupuesto_semana: r2(venta * 0.45), presupuesto: r2(venta * 0.45 * sem), usado, disponible: r2(venta * 0.45 * sem - usado) };
+  const sem = semPresu(), dias = Math.ceil(sem * 7), dia = fecha || hoy, fin = sumarDias(dia, dias), ndias = (a, b) => Math.round((new Date(b + 'T12:00') - new Date(a + 'T12:00')) / 864e5);
+  const detalle = (DX.pedidos || []).filter(p => p.tienda_id === t && tipoPedido(p) === 'mp' && !['rechazado', 'cancelado'].includes(p.estado)).map(p => {
+    const ini = p.para_fecha || diaVE(p.creado_en), nd = Math.ceil(Math.max(1, Number(p.semanas) || 1) * 7), tot = p.total_usd ?? valorPedido(p.items);
+    const dentro = Math.max(0, ndias(ini > dia ? ini : dia, sumarDias(ini, nd) < fin ? sumarDias(ini, nd) : fin));
+    return { id: p.id, estado: p.estado, llega: ini, dias: nd, total: tot, cuenta: r2(tot * dentro / nd), dias_dentro: dentro }; }).filter(x => x.dias_dentro > 0);
+  const usado = r2(detalle.reduce((a, x) => a + x.cuenta, 0));
+  PRESC = { pct: 45, pct_base: 45, semanas: sem, dias, desde, hasta, semana: dia, ventana_desde: dia, ventana_hasta: sumarDias(fin, -1), venta_anterior: venta, presupuesto_semana: r2(venta * 0.45), presupuesto: r2(venta * 0.45 * sem), usado, detalle, disponible: r2(venta * 0.45 * sem - usado) };
 }
 function repintarPedidos() { if (A.tab === 'compras') cargarPresupuestoCompras().then(pintarAdmCompras); else pintarAdmInventario(); }
 // ---- QUÉ VENDE CADA TIENDA (21/11/2026, dueño): productos y materia prima por tienda con casillas ----
@@ -6718,9 +6722,9 @@ function pintarHacerPedido(c, t, ic, optsIns) {
     const sb_ = Number(b.semanas) || semPresu();
     box.innerHTML = `<h4>💰 Presupuesto de compras para ${semTxt(sb_)}</h4>
       <p class="ayuda">45 % de lo vendido del ${fechaCorta(b.desde)} al ${fechaCorta(b.hasta)} (${usd(b.venta_anterior)} → <b>${usd(b.presupuesto_semana ?? b.presupuesto_base)}</b> por semana) × ${semTxt(sb_)} = <b>${usd(b.presupuesto)}</b>.</p>
-      <div class="kpis kpis-chico"><div><span>Presupuesto ${semTxt(sb_)}</span><b class="num">${usd(b.presupuesto)}</b></div><div><span>Ya pedido desde el ${fechaCorta(b.ventana_desde || b.semana)}</span><b class="num">${usd(b.usado)}</b></div>
+      <div class="kpis kpis-chico"><div><span>Presupuesto ${semTxt(sb_)}</span><b class="num">${usd(b.presupuesto)}</b></div><div><span>Ya pedido para esas semanas</span><b class="num">${usd(b.usado)}</b></div>
         <div><span>Este pedido</span><b class="num">${usd(este)}</b></div><div><span>${pasa ? 'Te pasas por' : 'Queda'}</span><b class="num ${pasa ? 'rojo' : ''}">${usd(Math.abs(queda))}</b></div></div>
-      ${b.usado > 0 ? `<p class="ayuda">“Ya pedido” son los pedidos de materia prima de esta tienda que llegan desde el ${fechaCorta(b.ventana_desde || b.semana)} (las últimas ${semTxt(sb_)} antes de la llegada de este pedido; sin los rechazados y cancelados): ${(DX.pedidos || []).filter(p => p.tienda_id === t && tipoPedido(p) === 'mp' && !['rechazado', 'cancelado'].includes(p.estado) && (p.para_fecha || (p.creado_en && diaVE(p.creado_en))) >= (b.ventana_desde || b.semana)).map(p => `<b>N° ${p.id}</b> llega el ${fechaCorta(p.para_fecha || diaVE(p.creado_en))} (${(ESTADO_PEDIDO[p.estado] || [p.estado])[0]}) ${usd(p.total_usd ?? valorPedido(p.items))}`).join(' · ') || usd(b.usado)}. El presupuesto es para las ${semTxt(sb_)}, no para cada pedido.</p>` : ''}
+      ${b.usado > 0 ? `<p class="ayuda">Las ${semTxt(sb_)} van del ${fechaCorta(b.ventana_desde)} al ${fechaCorta(b.ventana_hasta)}. “Ya pedido” es solo la parte de cada pedido que cae en esos días (cada pedido viejo dura 1 semana desde que llega; los nuevos, las semanas que se escogieron): ${(b.detalle || []).map(x => `<b>N° ${x.id}</b> llegó/llega el ${fechaCorta(x.llega)}: ${x.dias_dentro} de ${x.dias} días → ${usd(x.cuenta)} de ${usd(x.total)}`).join(' · ') || usd(b.usado)}.</p>` : ''}
       <div class="barra-presu"><i style="width:${pct.toFixed(1)}%" class="${pasa ? 'mal' : pct > 85 ? 'medio' : ''}"></i></div>
       ${pasa ? `<p class="mensaje-error">🚨 Este pedido se pasa del presupuesto por <b>${usd(-queda)}</b>. ${jefe ? 'Revísalo; como puedes aprobar pedidos, igual lo puedes enviar.' : 'Recorta cantidades hasta que quede dentro del presupuesto para poder enviarlo.'}</p>` : ''}`;
     btn.disabled = pasa && !jefe;
