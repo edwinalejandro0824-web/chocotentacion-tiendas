@@ -6444,7 +6444,10 @@ function pagarCxp(c, despues) {
     sugerido: falta, guardar: async p => {
       if (DEMO) { c.pagos = c.pagos || []; c.pagos.push({ fecha: p.fecha, usd: p.usd, referencia: p.referencia, metodo: p.metodo, foto_data: p.foto_data, pago_id: nid() });
         c.pagado_usd = r2((c.pagado_usd || 0) + p.usd); c.estado = c.pagado_usd >= c.monto_usd * 0.98 ? 'pagada' : 'abonada'; guardarDemo(); }
-      else await rpc('pos_cxp_pagar', { p_clave: A.clave, p_id: c.id, p });
+      else { try { await rpc('pos_cxp_pagar', { p_clave: A.clave, p_id: c.id, p }); }
+        catch (e) { const m = String(e?.message || e); if (!m.includes('YA_PAGADA')) throw e;
+          if (!confirm('⚠️ ' + m.replace(/^.*YA_PAGADA:\s*/, '') + '\n\nSi es el mismo pago, toca Cancelar.')) throw new Error('No se guardó: ese pago ya estaba registrado.');
+          await rpc('pos_cxp_pagar', { p_clave: A.clave, p_id: c.id, p: { ...p, repetir: true } }); } }
       (despues || (() => DEMO ? pintarAdmProveedores() : refrescarAdmin()))(); } });
 }
 function pagarPresupuesto(tienda, linea, mes, falta, despues) {
